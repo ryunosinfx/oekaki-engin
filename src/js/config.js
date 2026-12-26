@@ -1,0 +1,83 @@
+/**
+ * Application-wide defaults and small validation helpers.
+ * This module has no DOM dependencies and can be reused in other projects.
+ */
+
+export const DEFAULT_CANVAS_SIZE = Object.freeze({ width: 1024, height: 1024 });
+export const MIN_CANVAS_SIZE = 1;
+export const MAX_CANVAS_SIZE = 4096;
+
+export const DEFAULT_BRUSH_SIZE = 8;
+export const MIN_BRUSH_SIZE = 1;
+export const MAX_BRUSH_SIZE = 128;
+
+export const HISTORY_LIMIT = 60;
+
+export const DEFAULT_LAYER_NAME = '背景';
+export const DEFAULT_BACKGROUND_COLOR = '#ffffff';
+
+/**
+ * Starting palette. Every entry has a stable hex value and a human-readable name.
+ * @type {ReadonlyArray<{value: string, name: string}>}
+ */
+export const DEFAULT_PALETTE = Object.freeze([
+  { value: '#111827', name: 'インクブラック' },
+  { value: '#ffffff', name: 'ホワイト' },
+  { value: '#ef4444', name: 'レッド' },
+  { value: '#f97316', name: 'オレンジ' },
+  { value: '#facc15', name: 'イエロー' },
+  { value: '#22c55e', name: 'グリーン' },
+  { value: '#06b6d4', name: 'シアン' },
+  { value: '#3b82f6', name: 'ブルー' },
+  { value: '#8b5cf6', name: 'パープル' },
+  { value: '#ec4899', name: 'ピンク' },
+  { value: '#92400e', name: 'ブラウン' },
+  { value: '#94a3b8', name: 'グレー' },
+]);
+
+/**
+ * Normalize a CSS hex color to lowercase `#rrggbb`.
+ * Accepts `#rgb` and `#rrggbb`; returns the fallback for anything else.
+ * @param {unknown} value
+ * @param {string} [fallback]
+ * @returns {string}
+ */
+export function normalizeHexColor(value, fallback = '#000000') {
+  if (typeof value !== 'string') return fallback;
+
+  const normalized = value.trim().toLowerCase();
+  if (/^#[0-9a-f]{6}$/.test(normalized)) return normalized;
+
+  if (/^#[0-9a-f]{3}$/.test(normalized)) {
+    return `#${normalized[1]}${normalized[1]}${normalized[2]}${normalized[2]}${normalized[3]}${normalized[3]}`;
+  }
+
+  return fallback;
+}
+
+/**
+ * Validate a requested canvas size.
+ * @param {unknown} width
+ * @param {unknown} height
+ * @returns {{valid: true, width: number, height: number} | {valid: false, error: string}}
+ */
+export function validateCanvasSize(width, height) {
+  const w = Number(width);
+  const h = Number(height);
+
+  if (!Number.isInteger(w) || !Number.isInteger(h)) {
+    return {
+      valid: false,
+      error: `幅と高さは ${MIN_CANVAS_SIZE}〜${MAX_CANVAS_SIZE} の整数で入力してください。`,
+    };
+  }
+
+  if (w < MIN_CANVAS_SIZE || w > MAX_CANVAS_SIZE || h < MIN_CANVAS_SIZE || h > MAX_CANVAS_SIZE) {
+    return {
+      valid: false,
+      error: `幅と高さは ${MIN_CANVAS_SIZE}〜${MAX_CANVAS_SIZE} px の範囲で入力してください。`,
+    };
+  }
+
+  return { valid: true, width: w, height: h };
+}

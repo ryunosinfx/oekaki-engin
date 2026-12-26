@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f3ea">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23ff6b6b'/%3E%3Ccircle cx='16' cy='16' r='7' fill='%23f6efe3'/%3E%3C/svg%3E">
+  <title>Canvas Studio — ブラウザで描くお絵描きツール</title>
+  <meta name="description" content="インストール不要。ブラウザでドラッグして描くお絵描きツール。色、線幅、レイヤー、UNDO／REDO、PNG保存をひとつの画面で。">
+  <link rel="stylesheet" href="assets/base.css">
+  <link rel="stylesheet" href="assets/landing.css">
+</head>
+<body class="lp">
+  <a class="skip-link" href="#main">本文へ</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="index.html" aria-label="Canvas Studio トップ">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-text">
+          <span class="brand-name">Canvas Studio</span>
+          <span class="brand-sub">Browser Drawing</span>
+        </span>
+      </a>
+
+      <nav class="nav" aria-label="ページ内メニュー">
+        <a href="#features">機能</a>
+        <a href="#steps">使い方</a>
+        <a href="#faq">よくある質問</a>
+        <a href="manual.html">マニュアル</a>
+      </nav>
+
+      <a class="btn btn-primary" href="../src/">今すぐ描く</a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="lp-hero" aria-labelledby="hero-title">
+      <div class="hero-glow glow-a" aria-hidden="true"></div>
+      <div class="hero-glow glow-b" aria-hidden="true"></div>
+
+      <div class="container">
+        <div class="hero-grid">
+          <div class="hero-copy">
+            <p class="eyebrow">
+              <span class="eyebrow-dot" aria-hidden="true"></span>
+              Browser Drawing Studio
+            </p>
+
+            <h1 id="hero-title">
+              描きたい瞬間を、<br>
+              <span class="accent">そのままキャンバスに。</span>
+            </h1>
+
+            <p class="hero-lead">
+              インストール不要。ブラウザで開いて、ドラッグすれば線が生まれる。
+              色、線の太さ、レイヤー、UNDO／REDO、PNG保存まで、
+              ひとつの画面で完結します。
+            </p>
+
+            <div class="hero-actions">
+              <a class="btn btn-primary" href="../src/">今すぐ描く</a>
+              <a class="btn btn-secondary" href="manual.html">マニュアルを見る</a>
+            </div>
+
+            <ul class="hero-chips" aria-label="特徴">
+              <li>インストール不要</li>
+              <li>ブラウザだけで完結</li>
+              <li>PNG保存付き</li>
+            </ul>
+          </div>
+
+          <div class="hero-visual">
+            <div class="browser-frame">
+              <div class="browser-top" aria-hidden="true">
+                <span class="browser-dot"></span>
+                <span class="browser-dot"></span>
+                <span class="browser-dot"></span>
+                <span class="browser-label">Canvas Studio</span>
+              </div>
+              <img
+                src="assets/screenshots/hero.png"
+                width="1600"
+                height="1100"
+                alt="Canvas Studioの画面。クリーム色のキャンバスに珊瑚色の太陽、紫の山、ティールの水面が描かれ、右側にパレット、描画ツール、4つのレイヤーが表示されている。"
+              >
+            </div>
+            <p class="hero-caption">
+              実際のアプリ画面。4レイヤーで描いた作品をPNG保存できます。
+            </p>
+          </div>
+        </div>
+
+        <div class="stats-strip" aria-label="主な仕様">
+          <div class="stat">
+            <span class="stat-value">1024 × 1024</span>
+            <span class="stat-label">初期キャンバスサイズ</span>
+          </div>
+          <div class="stat">
+            <span class="stat-value">1〜4096 px</span>
+            <span class="stat-label">任意サイズで新規作成</span>
+          </div>
+          <div class="stat">
+            <span class="stat-value">60操作</span>
+            <span class="stat-label">UNDO / REDO履歴</span>
+          </div>
+          <div class="stat">
+            <span class="stat-value">PNG</span>
+            <span class="stat-label">表示レイヤーを実サイズで保存</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="features" aria-labelledby="features-title">
+      <div class="container">
+        <header class="section-head">
+          <p class="eyebrow">
+            <span class="eyebrow-dot" aria-hidden="true"></span>
+            One Canvas, Everything You Need
+          </p>
+          <h2 id="features-title">描く・重ねる・戻す・保存する。<br>全部がひとつの画面に。</h2>
+          <p class="section-lead">
+            操作を迷わせないシンプルなUIと、作品を守る履歴管理。
+            ブラウザで描きたいものが、そのまま形になります。
+          </p>
+        </header>
+
+        <article class="feature-row">
+          <div class="feature-media">
+            <div class="shot-frame">
+              <img
+                src="assets/screenshots/drawing.png"
+                width="1440"
+                height="1000"
+                loading="lazy"
+                alt="Canvas Studioで赤いカーブと青い波を描いた画面。ワークスペースバーに履歴、右側にパレット、ツール、単一レイヤーが表示されている。"
+              >
+            </div>
+          </div>
+          <div class="feature-copy">
+            <span class="feature-tag">01 / Draw</span>
+            <h3>ドラッグした軌跡が、滑らかな線になる</h3>
+            <p>
+              キャンバスに触れて動かすだけ。ドラッグ中のストロークはプレビューとして表示され、
+              指を離した瞬間に確定します。
+            </p>
+            <ul class="checks">
+              <li>ブラシと消しゴムをワンクリックで切り替え</li>
+              <li>1〜128pxの線幅。スライダーとプリセットで調整</li>
+              <li>丸いキャップと滑らかな補間で自然な線</li>
+              <li>クリックすれば丸いドット。ペン／タッチにも対応</li>
+            </ul>
+          </div>
+        </article>
+
+        <article class="feature-row reverse">
+          <div class="feature-media">
+            <div class="shot-frame compact">
+              <img
+                src="assets/screenshots/layers.png"
+                width="378"
+                height="441"
+                loading="lazy"
+                alt="Canvas Studioのレイヤーパネル。ベース、サン、山、水面の4レイヤーが並び、表示切替、名前、不透明度、削除ボタンが表示されている。"
+              >
+            </div>
+          </div>
+          <div class="feature-copy">
+            <span class="feature-tag">02 / Layers</span>
+            <h3>レイヤーで重ねて、仕上げをコントロール</h3>
+            <p>
+              背景の上に新しいレイヤーを重ね、色や不透明度を変えながら作品を育てます。
+              レイヤー操作もUNDO／REDOの履歴に含まれます。
+            </p>
+            <ul class="checks">
+              <li>選択中のレイヤーの直上に新規レイヤーを追加</li>
+              <li>目のアイコンで表示／非表示を切り替え</li>
+              <li>不透明度は0〜100%をスライダーで調整</li>
+              <li>名前変更、選択レイヤーの消去、削除に対応</li>
+            </ul>
+          </div>
+        </article>
+
+        <div class="feature-grid">
+          <article class="feature-card">
+            <div class="card-shot">
+              <img
+                src="assets/screenshots/palette.png"
+                width="378"
+                height="297"
+                loading="lazy"
+                alt="Canvas Studioのカラーパレット。12色のプリセットと4つのカスタム色、カラーピッカー、パレットへ追加ボタンが表示されている。"
+              >
+            </div>
+            <span class="feature-tag">Color</span>
+            <h3>好きな色を、すぐ手元に</h3>
+            <p>
+              12色のプリセットに加えて、カラーピッカーから自由な色を選べます。
+              よく使う色はパレットへ追加し、不要なカスタム色は×で削除できます。
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <div class="card-shot strip">
+              <img
+                src="assets/screenshots/history.png"
+                width="338"
+                height="35"
+                loading="lazy"
+                alt="Canvas Studioの履歴バー。元に戻す、やり直すボタンと履歴ラベルが表示されている。"
+              >
+            </div>
+            <span class="feature-tag">Undo / Redo</span>
+            <h3>迷わず試せる、60操作の履歴</h3>
+            <p>
+              ボタンでもキーボードでも元に戻す／やり直すが可能。
+              ストローク、消しゴム、レイヤーの表示切替や不透明度、名前変更、消去、削除を履歴に記録します。
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <div class="card-shot">
+              <img
+                src="assets/screenshots/export.png"
+                width="1600"
+                height="1100"
+                loading="lazy"
+                alt="Canvas StudioでPNG保存を実行した画面。画面下部に保存完了のトーストが表示されている。"
+              >
+            </div>
+            <span class="feature-tag">Export</span>
+            <h3>表示レイヤーを、そのままPNGに</h3>
+            <p>
+              書き出しは実際のキャンバスサイズ。表示中のレイヤーを合成し、
+              背景を隠したり消した部分は透明として保存されます。
+              ファイル名は oekaki-幅×高さ.png。
+            </p>
+          </article>
+        </div>
+
+        <article class="feature-row">
+          <div class="feature-media">
+            <div class="shot-frame">
+              <img
+                src="assets/screenshots/new-canvas.png"
+                width="1600"
+                height="1100"
+                loading="lazy"
+                alt="Canvas Studioの新規キャンバス確認ダイアログ。1600 × 1200 pxのキャンバスを作成し、現在の作品と履歴がリセットされることが表示されている。"
+              >
+            </div>
+          </div>
+          <div class="feature-copy">
+            <span class="feature-tag">Canvas Size</span>
+            <h3>キャンバスは、思いのままのサイズで</h3>
+            <p>
+              初期サイズは1024×1024px。ヘッダーで幅と高さを入力して
+              「新しいキャンバス」をクリックすると、任意サイズで新規作成できます。
+              作成前の確認ダイアログで、現在の作品と履歴がリセットされることを確認できます。
+            </p>
+            <ul class="checks">
+              <li>1〜4096pxの整数のみ受け付け、範囲外はトーストで通知</li>
+              <li>ダイアログをキャンセルすれば現在の作品を保持</li>
+              <li>新しいサイズでも描画・UNDO／REDO・PNG保存は同じ操作</li>
+            </ul>
+          </div>
+        </article>
+
+        <article class="feature-row reverse">
+          <div class="feature-media">
+            <div class="phone-frame">
+              <img
+                src="assets/screenshots/mobile.png"
+                width="700"
+                height="900"
+                loading="lazy"
+                alt="狭い画面でのCanvas Studio。ヘッダー、キャンバス、パレットが縦に並び、キャンバスは画面幅に合わせて表示されている。"
+              >
+            </div>
+          </div>
+          <div class="feature-copy">
+            <span class="feature-tag">Responsive</span>
+            <h3>デスクトップでも、狭い画面でも</h3>
+            <p>
+              広い画面ではキャンバスとサイドバーを2カラム表示。980px以下では縦積みになり、
+              キャンバスは画面幅に合わせて縮小されます。
+            </p>
+            <ul class="checks">
+              <li>キャンバスの縦横比を維持してフィット</li>
+              <li>パレット、ツール、レイヤーは縦に並ぶ</li>
+              <li>描画、消しゴム、UNDO／REDOはそのまま利用可能</li>
+            </ul>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section class="section steps-section" id="steps" aria-labelledby="steps-title">
+      <div class="container">
+        <header class="section-head">
+          <p class="eyebrow">
+            <span class="eyebrow-dot" aria-hidden="true"></span>
+            Quick Start
+          </p>
+          <h2 id="steps-title">4ステップで、描いて保存まで</h2>
+          <p class="section-lead">
+            迷ったらマニュアルへ。操作の意味と注意点を、スクリーンショット付きで確認できます。
+          </p>
+        </header>
+
+        <div class="steps">
+          <article class="step-card">
+            <span class="step-number" aria-hidden="true">1</span>
+            <div>
+              <h3>サイズを決める</h3>
+              <p>1024×1024で始めるか、幅・高さを入力して新しいキャンバスを作成。</p>
+            </div>
+          </article>
+          <article class="step-card">
+            <span class="step-number" aria-hidden="true">2</span>
+            <div>
+              <h3>色と太さを選ぶ</h3>
+              <p>パレットの色をクリック。線幅はスライダーかプリセットで調整。</p>
+            </div>
+          </article>
+          <article class="step-card">
+            <span class="step-number" aria-hidden="true">3</span>
+            <div>
+              <h3>ドラッグで描く</h3>
+              <p>キャンバスをドラッグ。消しゴムに切り替えれば透明化できます。</p>
+            </div>
+          </article>
+          <article class="step-card">
+            <span class="step-number" aria-hidden="true">4</span>
+            <div>
+              <h3>整えてPNG保存</h3>
+              <p>レイヤーと履歴で調整し、表示中の作品を実サイズのPNGで保存。</p>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <div class="container">
+      <section class="manual-banner" aria-labelledby="manual-banner-title">
+        <div class="manual-banner-copy">
+          <p class="eyebrow">
+            <span class="eyebrow-dot" aria-hidden="true"></span>
+            HTML Manual
+          </p>
+          <h2 id="manual-banner-title">操作の迷いをなくす、スクリーンショット付きマニュアル</h2>
+          <p>
+            画面の構成、キャンバス作成、色と線幅、レイヤー、UNDO／REDO、PNG保存、
+            ショートカット、困ったときの対処をブラウザで読めるHTMLにまとめました。
+          </p>
+        </div>
+        <a class="btn btn-primary" href="manual.html">マニュアルを読む</a>
+      </section>
+    </div>
+
+    <section class="section" id="faq" aria-labelledby="faq-title">
+      <div class="container">
+        <header class="section-head">
+          <p class="eyebrow">
+            <span class="eyebrow-dot" aria-hidden="true"></span>
+            Questions
+          </p>
+          <h2 id="faq-title">よくある質問</h2>
+          <p class="section-lead">
+            使い始めで迷いやすい点を短くまとめています。詳しい手順はマニュアルを参照してください。
+          </p>
+        </header>
+
+        <div class="faq-list">
+          <details class="faq-item">
+            <summary>HTMLファイルを直接開くと動かないのはなぜ？</summary>
+            <div class="faq-body">
+              <p>
+                このアプリはESM（<code>&lt;script type="module"&gt;</code>）を使っています。
+                Chromium系ブラウザでは<code>file://</code>からのモジュール読み込みがCORS制限でブロックされるため、
+                <code>python3 -m http.server 8000</code>などのHTTPサーバー経由で開いてください。
+                <a href="manual.html#startup">マニュアルの起動手順</a>に詳しいURLを記載しています。
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>PNGの背景が透明になるのはいつ？</summary>
+            <div class="faq-body">
+              <p>
+                背景レイヤーを非表示にしたとき、または消しゴムで描画を透明化したときです。
+                画面ではチェッカーボードが見え、PNGではその部分が透明として保存されます。
+                背景レイヤーが表示されていれば、背景色はPNGに含まれます。
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>レイヤーを並び替えられる？</summary>
+            <div class="faq-body">
+              <p>
+                現在はドラッグによる並び替えを実装していません。
+                新規レイヤーは選択中のレイヤーの直上に追加され、レイヤー一覧では最上位のレイヤーから順に表示されます。
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>UNDOはどこまで戻せる？</summary>
+            <div class="faq-body">
+              <p>
+                最大60操作です。古い履歴は破棄されます。
+                ストローク、消しゴム、レイヤーの追加・削除・表示切替・不透明度・名前変更・消去が対象です。
+                レイヤーの選択状態やパレットの追加・削除は履歴に記録されません。
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>線幅やキャンバスサイズの上限は？</summary>
+            <div class="faq-body">
+              <p>
+                線幅は1〜128px、キャンバスサイズは幅・高さとも1〜4096pxの整数です。
+                4096pxを超える値や小数は受け付けず、トーストでエラーを通知します。
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>保存されるPNGのファイル名は？</summary>
+            <div class="faq-body">
+              <p>
+                <code>oekaki-幅x高さ.png</code>です。たとえば1024×1024なら
+                <code>oekaki-1024x1024.png</code>、1200×800なら<code>oekaki-1200x800.png</code>になります。
+              </p>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>Canvas Studio — HTML / CSS / ESM JavaScriptで動くお絵描きツール</span>
+      <div class="footer-links">
+        <a href="../src/">アプリを開く</a>
+        <a href="manual.html">マニュアル</a>
+        <a href="#main">ページ上部へ</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

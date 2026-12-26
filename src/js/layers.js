@@ -1,0 +1,243 @@
+/**
+ * Paint layers. Each layer owns an off-screen canvas at the document's native
+ * pixel size and is composited onto the visible canvas by the renderer.
+ */
+
+import { DEFAULT_BACKGROUND_COLOR, DEFAULT_LAYER_NAME } from './config.js';
+
+export class Layer {
+  /**
+   * @param {{id: string, name: string, width: number, height: number, opacity?: number, visible?: boolean, fill?: string | null}} options
+   */
+  constructor(options) {
+    this.id = options.id;
+    this.name = options.name;
+    this.width = options.width;
+    this.height = options.height;
+    this.opacity = clampOpacity(options.opacity ?? 1);
+    this.visible = options.visible !== false;
+
+    this.canvas = document.createElement('canvas');
+    this.canvas.width = this.width;
+    this.canvas.height = this.height;
+
+    this.ctx = this.canvas.getContext('2d');
+    if (!this.ctx) {
+      throw new Error('2D canvas context is not available in this browser.');
+    }
+
+    if (options.fill) {
+      this.fill(options.fill);
+    }
+  }
+
+  /** Fill the whole layer with a solid color. */
+  fill(color) {
+    this.ctx.save();
+    this.ctx.fillStyle = color;
+    this.ctx.fillRect(0, 0, this.width, this.height);
+    this.ctx.restore();
+  }
+
+  /** Erase all pixels on this layer. */
+  clear() {
+    this.ctx.save();
+    this.ctx.clearRect(0, 0, this.width, this.height);
+    this.ctx.restore();
+  }
+}
+
+export class LayerManager {
+  /**
+   * @param {{width: number, height: number}} size
+   */
+  constructor({ width, height }) {
+    this.width = width;
+    this.height = height;
+    /** @type {Layer[]} Bottom-to-top order. */
+    this.layers = [];
+    this.activeLayerId = null;
+    this._idCounter = 0;
+    this._nextLayerNumber = 1;
+    this.reset();
+  }
+
+  /**
+   * Replace the document with a single white background layer.
+   */
+  reset() {
+    this.layers = [];
+    this.activeLayerId = null;
+    this._idCounter = 0;
+    this._nextLayerNumber = 1;
+
+    const background = this._buildLayer({
+      name: DEFAULT_LAYER_NAME,
+      fill: DEFAULT_BACKGROUND_COLOR,
+    });
+
+    this.layers.push(background);
+    this.activeLayerId = background.id;
+  }
+
+  _buildLayer({ name, fill = null }) {
+    this._idCounter += 1;
+
+    return new Layer({
+      id: `layer-${this._idCounter}`,
+      name,
+      width: this.width,
+      height: this.height,
+      opacity: 1,
+      visible: true,
+      fill,
+    });
+  }
+
+  /**
+   * Create a layer object without inserting it. Used by UNDO/REDO commands so
+   * that repeated redo operations do not keep incrementing the layer number.
+   * @param {string | null} [name]
+   * @returns {Layer}
+   */
+  createLayer(name = null) {
+    const resolvedName = name ?? `レイヤー ${this._nextLayerNumber++}`;
+    return this._buildLayer({ name: resolvedName });
+  }
+
+  /**
+   * Create a transparent layer above the active layer and select it.
+   * @returns {Layer}
+   */
+  addLayer() {
+    const activeIndex = this.getActiveIndex();
+    const insertionIndex = activeIndex >= 0 ? activeIndex + 1 : this.layers.length;
+
+    const layer = this.createLayer();
+    this.insertLayer(layer, insertionIndex);
+    this.selectLayer(layer.id);
+    return layer;
+  }
+
+  /** @param {string} id */
+  getLayer(id) {
+    return this.layers.find((layer) => layer.id === id) ?? null;
+  }
+
+  getActiveLayer() {
+    return this.getLayer(this.activeLayerId);
+  }
+
+  /** @param {string} id */
+  getActiveIndex() {
+    return this.layers.findIndex((layer) => layer.id === this.activeLayerId);
+  }
+
+  /** @param {string} id */
+  getLayerIndex(id) {
+    return this.layers.findIndex((layer) => layer.id === id);
+  }
+
+  /** @param {string} id */
+  selectLayer(id) {
+    if (!this.getLayer(id)) return false;
+    this.activeLayerId = id;
+    return true;
+  }
+
+  /**
+   * Insert an existing layer at a specific stack position.
+   * @param {Layer} layer
+   * @param {number} index
+   */
+  insertLayer(layer, index) {
+    const clampedIndex = Math.max(0, Math.min(index, this.layers.length));
+    this.layers.splice(clampedIndex, 0, layer);
+  }
+
+  /**
+   * Remove a layer. If it was active, select the layer immediately below it
+   * (or the new bottom layer).
+   * @param {string} id
+   * @returns {{layer: Layer, index: number} | null}
+   */
+  removeLayer(id) {
+    const index = this.getLayerIndex(id);
+    if (index < 0) return null;
+
+    const [layer] = this.layers.splice(index, 1);
+
+    if (this.activeLayerId === id) {
+      const fallbackIndex = Math.max(0, index - 1);
+      this.activeLayerId = this.layers[fallbackIndex]?.id ?? null;
+    }
+
+    return { layer, index };
+  }
+
+  /** @param {string} id @param {boolean} visible */
+  setVisibility(id, visible) {
+    const layer = this.getLayer(id);
+    if (!layer) return false;
+    layer.visible = Boolean(visible);
+    return true;
+  }
+
+  /** @param {string} id @param {number} opacity 0..1 */
+  setOpacity(id, opacity) {
+    const layer = this.getLayer(id);
+    if (!layer) return false;
+    layer.opacity = clampOpacity(opacity);
+    return true;
+  }
+
+  /** @param {string} id @param {string} name */
+  setName(id, name) {
+    const layer = this.getLayer(id);
+    if (!layer) return false;
+    layer.name = String(name);
+    return true;
+  }
+
+  /** @param {string} id */
+  clearLayer(id) {
+    const layer = this.getLayer(id);
+    if (!layer) return false;
+    layer.clear();
+    return true;
+  }
+
+  /**
+   * Draw a fit-to-square thumbnail of a layer into the supplied canvas.
+   * Transparency remains visible because the thumbnail canvas itself is
+   * transparent and its CSS background is a checkerboard.
+   * @param {Layer} layer
+   * @param {HTMLCanvasElement} thumbnailCanvas
+   */
+  static drawThumbnail(layer, thumbnailCanvas) {
+    const ctx = thumbnailCanvas.getContext('2d');
+    if (!ctx) return;
+
+    const width = thumbnailCanvas.width;
+    const height = thumbnailCanvas.height;
+    ctx.clearRect(0, 0, width, height);
+
+    const scale = Math.min(width / layer.width, height / layer.height);
+    const drawWidth = layer.width * scale;
+    const drawHeight = layer.height * scale;
+
+    ctx.drawImage(
+      layer.canvas,
+      (width - drawWidth) / 2,
+      (height - drawHeight) / 2,
+      drawWidth,
+      drawHeight,
+    );
+  }
+}
+
+function clampOpacity(value) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return 1;
+  return Math.max(0, Math.min(1, numeric));
+}

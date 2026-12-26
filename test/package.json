@@ -1,0 +1,14 @@
+{
+  "name": "canvas-studio-e2e",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Browser E2E tests for Canvas Studio",
+  "scripts": {
+    "test": "node e2e.mjs",
+    "install-browser": "playwright install chromium"
+  },
+  "devDependencies": {
+    "playwright": "^1.66.1"
+  }
+}
