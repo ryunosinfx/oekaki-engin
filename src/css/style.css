@@ -571,6 +571,23 @@ input {
   color: #cbd6e6;
 }
 
+.stroke-rule {
+  margin: 8px 0 0;
+  padding: 6px 8px;
+  border: 1px solid #263042;
+  border-radius: 8px;
+  background: #121823;
+  color: #a8b6ca;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.stroke-rule.locked {
+  border-color: rgba(255, 122, 89, 0.5);
+  background: rgba(255, 122, 89, 0.09);
+  color: #ffd1c5;
+}
+
 input[type="color"] {
   -webkit-appearance: none;
   appearance: none;
@@ -744,6 +761,44 @@ input[type="color"]:focus-visible {
   color: #ffd1c5;
 }
 
+.selection-controls {
+  margin-top: 13px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.color-boundary-row[hidden] {
+  display: none;
+}
+
+.selection-help {
+  margin: 0 0 10px;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--dim);
+}
+
+.selection-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.selection-status {
+  min-width: 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.selection-status.active {
+  color: #ffd1c5;
+}
+
 /* ---------- Layers ---------- */
 
 .layer-head-actions {
@@ -884,9 +939,18 @@ input[type="color"]:focus-visible {
   min-width: 0;
 }
 
-.layer-name {
-  width: 100%;
+.layer-name-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
   min-width: 0;
+}
+
+.layer-name {
+  flex: 1;
+  width: auto;
+  min-width: 38px;
   padding: 3px 5px;
   border: 1px solid transparent;
   border-radius: 6px;
@@ -909,10 +973,64 @@ input[type="color"]:focus-visible {
   box-shadow: 0 0 0 3px rgba(255, 122, 89, 0.12);
 }
 
+.layer-color-lock {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  padding: 2px 5px;
+  border: 1px solid #2b3446;
+  border-radius: 6px;
+  background: #121922;
+  color: #93a2b8;
+  font-size: 10.5px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.layer-color-lock input {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.layer-color-lock.locked {
+  border-color: rgba(255, 122, 89, 0.5);
+  background: rgba(255, 122, 89, 0.12);
+  color: #ffd1c5;
+}
+
+.layer-fixed-color {
+  width: 24px !important;
+  height: 24px !important;
+  flex: none;
+  padding: 0;
+  border-radius: 6px;
+  background: #121922;
+  cursor: pointer;
+}
+
+.layer-fixed-color::-webkit-color-swatch-wrapper {
+  padding: 2px;
+}
+
+.layer-fixed-color::-webkit-color-swatch {
+  border: none;
+  border-radius: 4px;
+}
+
+.layer-fixed-color::-moz-color-swatch {
+  border: none;
+  border-radius: 4px;
+}
+
 .layer-opacity-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .layer-opacity {
@@ -941,6 +1059,30 @@ input[type="color"]:focus-visible {
   font-size: 10.5px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+}
+
+.layer-blend {
+  flex: none;
+  width: 84px;
+  min-height: 24px;
+  padding: 2px 4px;
+  border: 1px solid #2c3547;
+  border-radius: 6px;
+  background: #131922;
+  color: #d8e1ee;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  outline: none;
+}
+
+.layer-blend:hover {
+  border-color: #3a475f;
+}
+
+.layer-blend:focus-visible {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(255, 122, 89, 0.12);
 }
 
 .delete-btn {

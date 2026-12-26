@@ -11,7 +11,8 @@
  */
 
 import { MAX_BRUSH_SIZE, normalizeHexColor } from './config.js';
-import { ERASER_MODE, Stroke, StrokeRenderer } from './stroke.js';
+import { BRUSH_MODE, ERASER_MODE, Stroke, StrokeRenderer } from './stroke.js';
+import { SELECTION_COLOR, forEachSpanInRows } from './selection.js';
 
 export class StrokeEngine {
   /**
@@ -37,6 +38,17 @@ export class StrokeEngine {
     this.previewCtx = this.previewCanvas.getContext('2d');
     if (!this.previewCtx) {
       throw new Error('2D canvas context is not available for stroke previews.');
+    }
+
+    // Patch-sized scratch canvases used only when a stroke must be clipped to a
+    // color-range mask. They keep per-stroke work proportional to the stroke's
+    // bounding rectangle instead of allocating a full document-sized canvas.
+    this._strokeScratch = document.createElement('canvas');
+    this._strokeScratchCtx = this._strokeScratch.getContext('2d');
+    this._maskScratch = document.createElement('canvas');
+    this._maskScratchCtx = this._maskScratch.getContext('2d');
+    if (!this._strokeScratchCtx || !this._maskScratchCtx) {
+      throw new Error('2D canvas context is not available for selection scratch canvases.');
     }
 
     this._pointerId = null;
@@ -96,6 +108,10 @@ export class StrokeEngine {
     if (!layer) return;
 
     const requested = this.getStyle();
+    if (requested?.tool === 'lasso' || requested?.tool === 'color-select') {
+      return;
+    }
+
     const width = Math.max(
       1,
       Math.min(MAX_BRUSH_SIZE, Number(requested?.width) || 1),
@@ -184,6 +200,10 @@ export class StrokeEngine {
       mode: style.mode,
     });
 
+    // Capture the selection in effect at commit time. UNDO/REDO ordering keeps
+    // selection commands ahead of this stroke, so redo must clip the same region.
+    const selectionAtCommit = layer.selection ?? null;
+
     // The patch is captured before the final stroke is applied. Undo restores
     // exactly these pixels; redo redraws the same vector stroke.
     const patch = StrokeRenderer.capturePatch(
@@ -195,14 +215,15 @@ export class StrokeEngine {
 
     if (!patch) return;
 
-    const label = stroke.isEraser
+    const baseLabel = stroke.isEraser
       ? `消しゴム (${stroke.width}px)`
       : `ストローク (${stroke.width}px)`;
+    const label = selectionAtCommit ? `${baseLabel} / 選択範囲内` : baseLabel;
 
     const command = {
       label,
       redo: () => {
-        StrokeRenderer.draw(layer.ctx, stroke);
+        this._applyStroke(layer.ctx, stroke, selectionAtCommit);
         this.renderer.clearPreview();
         this.renderer.requestComposite();
       },
@@ -234,12 +255,105 @@ export class StrokeEngine {
     this.previewCtx.drawImage(layer.canvas, 0, 0);
 
     const stroke = new Stroke(this._points, this._style);
-    StrokeRenderer.draw(this.previewCtx, stroke);
+    this._applyStroke(this.previewCtx, stroke, layer.selection ?? null);
 
     this.renderer.setPreview({
       layerId: this._activeLayerId,
       canvas: this.previewCanvas,
     });
+  }
+
+  /**
+   * Draw a stroke directly or clip it to a layer's selection. Lasso selections
+   * use a polygon clip; color selections rasterize a patch-sized mask from their
+   * row spans and apply it with `destination-in` before compositing the stroke.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {Stroke} stroke
+   * @param {object | null} selection
+   */
+  _applyStroke(ctx, stroke, selection) {
+    if (!selection) {
+      StrokeRenderer.draw(ctx, stroke);
+      return;
+    }
+
+    if (selection.kind === 'lasso') {
+      ctx.save();
+      this._clipPolygon(ctx, selection.points);
+      StrokeRenderer.draw(ctx, stroke);
+      ctx.restore();
+      return;
+    }
+
+    if (selection.kind === 'color') {
+      const rect = StrokeRenderer.getPatchRect(
+        stroke,
+        this.layerManager.width,
+        this.layerManager.height,
+      );
+      if (!rect) return;
+
+      this._ensureScratch(rect.width, rect.height);
+
+      const strokeCtx = this._strokeScratchCtx;
+      const maskCtx = this._maskScratchCtx;
+
+      strokeCtx.clearRect(0, 0, rect.width, rect.height);
+      strokeCtx.save();
+      strokeCtx.translate(-rect.x, -rect.y);
+      StrokeRenderer.draw(strokeCtx, stroke, BRUSH_MODE);
+      strokeCtx.restore();
+
+      maskCtx.clearRect(0, 0, rect.width, rect.height);
+      maskCtx.fillStyle = SELECTION_COLOR;
+      forEachSpanInRows(
+        selection,
+        rect.y,
+        rect.y + rect.height,
+        (y, spanStart, spanEnd) => {
+          const clippedStart = Math.max(rect.x, spanStart);
+          const clippedEnd = Math.min(rect.x + rect.width - 1, spanEnd);
+          if (clippedEnd < clippedStart) return;
+          maskCtx.fillRect(
+            clippedStart - rect.x,
+            y - rect.y,
+            clippedEnd - clippedStart + 1,
+            1,
+          );
+        },
+      );
+
+      strokeCtx.save();
+      strokeCtx.globalCompositeOperation = 'destination-in';
+      strokeCtx.drawImage(this._maskScratch, 0, 0);
+      strokeCtx.restore();
+
+      ctx.save();
+      ctx.globalCompositeOperation = stroke.mode;
+      ctx.drawImage(this._strokeScratch, rect.x, rect.y);
+      ctx.restore();
+    }
+  }
+
+  _clipPolygon(ctx, points) {
+    ctx.beginPath();
+    ctx.moveTo(points[0].x, points[0].y);
+    for (let index = 1; index < points.length; index += 1) {
+      ctx.lineTo(points[index].x, points[index].y);
+    }
+    ctx.closePath();
+    ctx.clip();
+  }
+
+  _ensureScratch(width, height) {
+    if (this._strokeScratch.width !== width || this._strokeScratch.height !== height) {
+      this._strokeScratch.width = width;
+      this._strokeScratch.height = height;
+    }
+    if (this._maskScratch.width !== width || this._maskScratch.height !== height) {
+      this._maskScratch.width = width;
+      this._maskScratch.height = height;
+    }
   }
 
   _toPoint(event) {

@@ -164,6 +164,114 @@ try {
     await page.waitForTimeout(120);
   }
 
+  async function drawDot(point, settle = 140) {
+    const box = await page.locator('#canvas').boundingBox();
+    assert.ok(box && box.width > 0 && box.height > 0, 'Canvas must be visible');
+
+    const canvas = await page.evaluate(() => ({
+      width: document.getElementById('canvas').width,
+      height: document.getElementById('canvas').height,
+    }));
+
+    const screen = {
+      x: box.x + (point.x / canvas.width) * box.width,
+      y: box.y + (point.y / canvas.height) * box.height,
+    };
+
+    await page.mouse.move(screen.x, screen.y);
+    await page.mouse.down();
+    await page.mouse.up();
+    await page.waitForTimeout(settle);
+  }
+
+  async function clickCanvas(point, settle = 200) {
+    const box = await page.locator('#canvas').boundingBox();
+    assert.ok(box && box.width > 0 && box.height > 0, 'Canvas must be visible');
+
+    const canvas = await page.evaluate(() => ({
+      width: document.getElementById('canvas').width,
+      height: document.getElementById('canvas').height,
+    }));
+
+    const screen = {
+      x: box.x + (point.x / canvas.width) * box.width,
+      y: box.y + (point.y / canvas.height) * box.height,
+    };
+
+    await page.mouse.move(screen.x, screen.y);
+    await page.mouse.down();
+    await page.mouse.up();
+    await page.waitForTimeout(settle);
+  }
+
+  async function lasso(corners, steps = 12) {
+    const box = await page.locator('#canvas').boundingBox();
+    assert.ok(box && box.width > 0 && box.height > 0, 'Canvas must be visible');
+
+    const canvas = await page.evaluate(() => ({
+      width: document.getElementById('canvas').width,
+      height: document.getElementById('canvas').height,
+    }));
+
+    const screen = corners.map((point) => ({
+      x: box.x + (point.x / canvas.width) * box.width,
+      y: box.y + (point.y / canvas.height) * box.height,
+    }));
+
+    await page.mouse.move(screen[0].x, screen[0].y);
+    await page.mouse.down();
+
+    for (let index = 1; index < screen.length; index += 1) {
+      const start = screen[index - 1];
+      const end = screen[index];
+      for (let step = 1; step <= steps; step += 1) {
+        const t = step / steps;
+        await page.mouse.move(
+          start.x + (end.x - start.x) * t,
+          start.y + (end.y - start.y) * t,
+        );
+      }
+    }
+
+    await page.mouse.up();
+    await page.waitForTimeout(240);
+  }
+
+  async function setBrush(size) {
+    await page.locator('#brush-size').evaluate((element, value) => {
+      element.value = String(value);
+      element.dispatchEvent(new Event('input', { bubbles: true }));
+    }, size);
+    await page.waitForTimeout(30);
+  }
+
+  async function setColorInput(rowSelector, selector, value) {
+    const input = page.locator(rowSelector).locator(selector);
+    await input.focus();
+    await input.evaluate((element, next) => {
+      element.value = next;
+      element.dispatchEvent(new Event('input', { bubbles: true }));
+      element.dispatchEvent(new Event('change', { bubbles: true }));
+    }, value);
+    await page.waitForTimeout(100);
+  }
+
+  async function setRange(selector, value) {
+    await page.locator(selector).evaluate((element, next) => {
+      element.value = String(next);
+      element.dispatchEvent(new Event('input', { bubbles: true }));
+      element.dispatchEvent(new Event('change', { bubbles: true }));
+    }, value);
+    await page.waitForTimeout(60);
+  }
+
+  function near(actual, expected, tolerance = 2, message = 'pixel') {
+    assert.ok(
+      Math.abs(actual - expected) <= tolerance,
+      `${message}: got ${actual}, expected ${expected}`,
+    );
+  }
+
   async function exportAndCheck(expectedWidth, expectedHeight) {
     const [download] = await Promise.all([
       page.waitForEvent('download'),
@@ -478,6 +586,311 @@ try {
 
   const export2 = await exportAndCheck(1200, 800);
   console.log('export 2', export2);
+
+  /* ---------- Layer blend modes ---------- */
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(120);
+
+  await page.getByRole('button', { name: 'レッド' }).click();
+  await setBrush(32);
+  await drawStroke({ x: 300, y: 500 }, { x: 700, y: 500 }, 16);
+
+  await page.locator('#add-layer-btn').click();
+  await page.waitForTimeout(80);
+  await page.getByRole('button', { name: 'イエロー' }).click();
+  await drawStroke({ x: 300, y: 500 }, { x: 900, y: 500 }, 18);
+
+  const blendSelect = page.locator('.layer-row.active .layer-blend');
+  assert.equal(await blendSelect.locator('option').count(), 3);
+  assert.deepEqual(
+    await blendSelect.locator('option').allTextContents(),
+    ['そのまま', '乗算', '減算'],
+  );
+  assert.deepEqual(await pixel(500, 500), [250, 204, 21, 255], 'Normal mode shows yellow');
+  assert.deepEqual(await pixel(800, 500), [250, 204, 21, 255], 'Normal mode over white');
+
+  await blendSelect.selectOption('multiply');
+  await page.waitForTimeout(120);
+  const multiplyPixel = await pixel(500, 500);
+  near(multiplyPixel[0], 234);
+  near(multiplyPixel[1], 55);
+  near(multiplyPixel[2], 6);
+  assert.equal(multiplyPixel[3], 255, 'Multiply remains opaque');
+  assert.deepEqual(await pixel(800, 500), [250, 204, 21, 255], 'Multiply over white');
+  assert.match(
+    await page.locator('#history-label').textContent(),
+    /合成モードを変更.*乗算/,
+  );
+
+  await blendSelect.selectOption('subtract');
+  await page.waitForTimeout(120);
+  const subtractPixel = await pixel(500, 500);
+  near(subtractPixel[0], 0);
+  near(subtractPixel[1], 0);
+  near(subtractPixel[2], 47);
+  assert.equal(subtractPixel[3], 255, 'Subtract remains opaque');
+  const subtractWhitePixel = await pixel(800, 500);
+  near(subtractWhitePixel[0], 5);
+  near(subtractWhitePixel[1], 51);
+  near(subtractWhitePixel[2], 234);
+  assert.match(
+    await page.locator('#history-label').textContent(),
+    /合成モードを変更.*減算/,
+  );
+
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(100);
+  const undoMultiplyPixel = await pixel(500, 500);
+  near(undoMultiplyPixel[0], 234);
+  near(undoMultiplyPixel[1], 55);
+  near(undoMultiplyPixel[2], 6);
+  assert.equal(await blendSelect.inputValue(), 'multiply', 'Undo blend mode');
+
+  await page.locator('#redo-btn').click();
+  await page.waitForTimeout(100);
+  const redoSubtractPixel = await pixel(500, 500);
+  near(redoSubtractPixel[2], 47);
+  assert.equal(await blendSelect.inputValue(), 'subtract', 'Redo blend mode');
+
+  /* ---------- Fixed stroke color per layer ---------- */
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(120);
+  await page.getByRole('button', { name: 'レッド' }).click();
+  await page.locator('#add-layer-btn').click();
+  await page.waitForTimeout(80);
+
+  const activeRow = page.locator('.layer-row.active');
+  assert.equal(await activeRow.locator('.layer-lock-color').isChecked(), false);
+  await activeRow.locator('.layer-lock-color').check();
+  await page.waitForTimeout(100);
+  assert.equal(await activeRow.locator('.layer-lock-color').isChecked(), true);
+  assert.match(await page.locator('#stroke-rule').textContent(), /固定色 #111827/);
+  assert.match(
+    await page.locator('#history-label').textContent(),
+    /ストローク色を固定/,
+  );
+
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(80);
+  assert.equal(await activeRow.locator('.layer-lock-color').isChecked(), false);
+  assert.match(await page.locator('#stroke-rule').textContent(), /パレットの選択色 #EF4444/);
+  await page.locator('#redo-btn').click();
+  await page.waitForTimeout(80);
+  assert.equal(await activeRow.locator('.layer-lock-color').isChecked(), true);
+
+  await setBrush(24);
+  await drawDot({ x: 500, y: 500 });
+  assert.deepEqual(await pixel(500, 500), [17, 24, 39, 255], 'Fixed black stroke');
+
+  await setColorInput('.layer-row.active', '.layer-fixed-color', '#00ff00');
+  assert.match(await page.locator('#stroke-rule').textContent(), /固定色 #00FF00/);
+  assert.match(await page.locator('#history-label').textContent(), /固定色を変更/);
+
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(80);
+  assert.match(await page.locator('#stroke-rule').textContent(), /固定色 #111827/);
+  await page.locator('#redo-btn').click();
+  await page.waitForTimeout(80);
+  assert.match(await page.locator('#stroke-rule').textContent(), /固定色 #00FF00/);
+
+  await page.getByRole('button', { name: 'ブルー' }).click();
+  await drawDot({ x: 300, y: 400 });
+  assert.deepEqual(
+    await pixel(300, 400),
+    [0, 255, 0, 255],
+    'Locked layer ignores palette selection',
+  );
+
+  await activeRow.locator('.layer-lock-color').uncheck();
+  await page.waitForTimeout(100);
+  assert.match(await page.locator('#stroke-rule').textContent(), /パレットの選択色 #3B82F6/);
+  await drawDot({ x: 700, y: 400 });
+  assert.deepEqual(
+    await pixel(700, 400),
+    [59, 130, 246, 255],
+    'Unlocked layer follows palette selection',
+  );
+
+  /* ---------- Lasso selection clips strokes ---------- */
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(120);
+
+  await page.locator('#tool-lasso').click();
+  assert.equal(await page.locator('#tool-lasso').getAttribute('aria-pressed'), 'true');
+  await lasso([
+    { x: 300, y: 300 },
+    { x: 300, y: 700 },
+    { x: 700, y: 700 },
+    { x: 700, y: 300 },
+  ]);
+  assert.equal(
+    await page.locator('#tool-brush').getAttribute('aria-pressed'),
+    'true',
+    'Lasso switches back to brush',
+  );
+  assert.match(
+    await page.locator('#selection-status').textContent(),
+    /選択範囲 \(背景\): 投げ縄/,
+  );
+  assert.match(
+    await page.locator('#history-label').textContent(),
+    /投げ縄で範囲選択/,
+  );
+
+  const tintedWhite = await pixel(500, 500);
+  assert.equal(tintedWhite[0], 255);
+  assert.ok(tintedWhite[1] > 220 && tintedWhite[2] > 220, 'Lasso overlay tints selected area');
+  assert.deepEqual(await pixel(150, 500), [255, 255, 255, 255], 'Outside lasso unchanged');
+
+  await page.getByRole('button', { name: 'レッド' }).click();
+  await setBrush(12);
+  await drawStroke({ x: 150, y: 500 }, { x: 850, y: 500 }, 28);
+
+  assert.match(
+    await page.locator('#history-label').textContent(),
+    /ストローク.*選択範囲内/,
+  );
+  const lassoInsidePixel = await pixel(500, 500);
+  assert.ok(
+    lassoInsidePixel[0] > 180 && lassoInsidePixel[1] < 130 && lassoInsidePixel[2] < 130,
+    'Stroke paints inside lasso',
+  );
+  assert.deepEqual(
+    await pixel(150, 500),
+    [255, 255, 255, 255],
+    'Stroke is clipped outside lasso',
+  );
+
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(100);
+  assert.match(
+    await page.locator('#history-label').textContent(),
+    /投げ縄で範囲選択/,
+    'Undo stroke reveals the selection command',
+  );
+  const undoneLassoPixel = await pixel(500, 500);
+  assert.ok(undoneLassoPixel[1] > 210 && undoneLassoPixel[2] > 210, 'Undo removes clipped stroke');
+
+  await page.locator('#clear-selection-btn').click();
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator('#selection-status').textContent(), '選択範囲なし');
+  assert.equal(await page.locator('#clear-selection-btn').isDisabled(), true);
+  assert.deepEqual(
+    await pixel(500, 500),
+    [255, 255, 255, 255],
+    'Clearing selection removes its overlay',
+  );
+
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(100);
+  assert.match(
+    await page.locator('#selection-status').textContent(),
+    /投げ縄/,
+    'Undo clear restores lasso selection',
+  );
+  assert.ok((await pixel(500, 500))[1] > 220, 'Restored lasso overlay is visible');
+  await page.locator('#redo-btn').click();
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator('#selection-status').textContent(), '選択範囲なし');
+
+  await drawStroke({ x: 150, y: 250 }, { x: 450, y: 250 }, 18);
+  assert.deepEqual(
+    await pixel(300, 250),
+    [239, 68, 68, 255],
+    'Cleared selection allows strokes everywhere',
+  );
+
+  /* ---------- Color-range selection ---------- */
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(120);
+
+  await page.getByRole('button', { name: 'レッド' }).click();
+  await setBrush(128);
+  await drawDot({ x: 500, y: 500 }, 180);
+  await setBrush(20);
+
+  await page.locator('#tool-color-select').click();
+  await page.waitForTimeout(60);
+  assert.equal(
+    await page.locator('#color-boundary-row').evaluate((element) => element.hidden),
+    false,
+  );
+  assert.equal(await page.locator('#color-boundary-output').textContent(), '24段階');
+
+  await clickCanvas({ x: 500, y: 500 }, 300);
+  assert.equal(await page.locator('#tool-brush').getAttribute('aria-pressed'), 'true');
+  assert.equal(
+    await page.locator('#color-boundary-row').evaluate((element) => element.hidden),
+    true,
+  );
+  assert.match(
+    await page.locator('#history-label').textContent(),
+    /色範囲で選択/,
+  );
+
+  const status24 = await page.locator('#selection-status').textContent();
+  const count24 = Number(status24.match(/\/ ([\d,]+) px/)?.[1].replace(/,/g, ''));
+  assert.match(status24, /色範囲（境界線 24段階/);
+  assert.ok(count24 > 10000 && count24 < 50000, 'Default threshold selects red blob');
+
+  await page.getByRole('button', { name: 'ブルー' }).click();
+  await drawStroke({ x: 100, y: 500 }, { x: 900, y: 500 }, 28);
+  assert.deepEqual(
+    await pixel(100, 500),
+    [255, 255, 255, 255],
+    'Color selection clips strokes outside the selected color region',
+  );
+  const blueInsidePixel = await pixel(500, 500);
+  assert.ok(
+    blueInsidePixel[2] > 180 && blueInsidePixel[0] < 130,
+    'Stroke paints blue inside the color region',
+  );
+
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(100);
+  const restoredRedPixel = await pixel(500, 500);
+  assert.ok(
+    restoredRedPixel[0] > 200 && restoredRedPixel[1] < 120,
+    'Undo restores red blob under the selection overlay',
+  );
+
+  await page.locator('#clear-selection-btn').click();
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator('#selection-status').textContent(), '選択範囲なし');
+  assert.deepEqual(await pixel(100, 100), [255, 255, 255, 255]);
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(100);
+  assert.match(
+    await page.locator('#selection-status').textContent(),
+    /色範囲/,
+    'Undo clear restores color selection',
+  );
+  assert.ok((await pixel(500, 500))[0] > 200, 'Restored color overlay is visible');
+  await page.locator('#redo-btn').click();
+  await page.waitForTimeout(100);
+
+  // Threshold 1 only selects pixels that match the seed color exactly.
+  await page.locator('#tool-color-select').click();
+  await setRange('#color-boundary', 1);
+  assert.equal(await page.locator('#color-boundary-output').textContent(), '1段階');
+  await clickCanvas({ x: 500, y: 500 }, 300);
+  const status1 = await page.locator('#selection-status').textContent();
+  const count1 = Number(status1.match(/\/ ([\d,]+) px/)?.[1].replace(/,/g, ''));
+  assert.match(status1, /色範囲（境界線 1段階/);
+  assert.ok(count1 > 0 && count1 < count24, 'Threshold 1 selects only exact matching pixels');
+
+  // Threshold 255 selects every opaque pixel of the composite.
+  await page.locator('#clear-selection-btn').click();
+  await page.waitForTimeout(100);
+  await page.locator('#tool-color-select').click();
+  await setRange('#color-boundary', 255);
+  await clickCanvas({ x: 500, y: 500 }, 300);
+  const status255 = await page.locator('#selection-status').textContent();
+  const count255 = Number(status255.match(/\/ ([\d,]+) px/)?.[1].replace(/,/g, ''));
+  assert.equal(count255, 1024 * 1024, 'Threshold 255 selects the whole opaque composite');
+
+  await page.locator('#clear-selection-btn').click();
+  await page.waitForTimeout(100);
 
   /* ---------- Responsive layout ---------- */
   await page.setViewportSize({ width: 700, height: 900 });

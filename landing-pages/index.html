@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#f7f3ea">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23ff6b6b'/%3E%3Ccircle cx='16' cy='16' r='7' fill='%23f6efe3'/%3E%3C/svg%3E">
   <title>Canvas Studio — ブラウザで描くお絵描きツール</title>
-  <meta name="description" content="インストール不要。ブラウザでドラッグして描くお絵描きツール。色、線幅、レイヤー、UNDO／REDO、PNG保存をひとつの画面で。">
+  <meta name="description" content="インストール不要。ブラウザでドラッグして描くお絵描きツール。色、線幅、レイヤーの合成（そのまま・乗算・減算）と色固定、投げ縄・色範囲選択、UNDO／REDO、PNG保存をひとつの画面で。">
   <link rel="stylesheet" href="assets/base.css">
   <link rel="stylesheet" href="assets/landing.css">
 </head>
@@ -54,8 +54,8 @@
 
             <p class="hero-lead">
               インストール不要。ブラウザで開いて、ドラッグすれば線が生まれる。
-              色、線の太さ、レイヤー、UNDO／REDO、PNG保存まで、
-              ひとつの画面で完結します。
+              色、線の太さ、合成モード付きのレイヤー、投げ縄・色範囲選択、
+              UNDO／REDO、PNG保存まで、ひとつの画面で完結します。
             </p>
 
             <div class="hero-actions">
@@ -65,7 +65,7 @@
 
             <ul class="hero-chips" aria-label="特徴">
               <li>インストール不要</li>
-              <li>ブラウザだけで完結</li>
+              <li>投げ縄・色範囲選択</li>
               <li>PNG保存付き</li>
             </ul>
           </div>
@@ -81,12 +81,12 @@
               <img
                 src="assets/screenshots/hero.png"
                 width="1600"
-                height="1100"
-                alt="Canvas Studioの画面。クリーム色のキャンバスに珊瑚色の太陽、紫の山、ティールの水面が描かれ、右側にパレット、描画ツール、4つのレイヤーが表示されている。"
+                height="1300"
+                alt="Canvas Studioの画面。クリーム色のキャンバスに珊瑚色の太陽、紫の山、ティールの水面が描かれ、右側にパレット、描画ツール、合成モードと固定色の設定を持つ4つのレイヤーが表示されている。"
               >
             </div>
             <p class="hero-caption">
-              実際のアプリ画面。4レイヤーで描いた作品をPNG保存できます。
+              実際のアプリ画面。4レイヤーで描いた作品を合成し、PNG保存できます。サンのレイヤーは乗算、山のレイヤーは固定色を設定した例です。
             </p>
           </div>
         </div>
@@ -119,9 +119,9 @@
             <span class="eyebrow-dot" aria-hidden="true"></span>
             One Canvas, Everything You Need
           </p>
-          <h2 id="features-title">描く・重ねる・戻す・保存する。<br>全部がひとつの画面に。</h2>
+          <h2 id="features-title">描く・重ねる・選ぶ・戻す・保存する。<br>全部がひとつの画面に。</h2>
           <p class="section-lead">
-            操作を迷わせないシンプルなUIと、作品を守る履歴管理。
+            レイヤーの合成モードと色固定、投げ縄・色範囲選択、履歴管理まで。
             ブラウザで描きたいものが、そのまま形になります。
           </p>
         </header>
@@ -160,9 +160,9 @@
               <img
                 src="assets/screenshots/layers.png"
                 width="378"
-                height="441"
+                height="474"
                 loading="lazy"
-                alt="Canvas Studioのレイヤーパネル。ベース、サン、山、水面の4レイヤーが並び、表示切替、名前、不透明度、削除ボタンが表示されている。"
+                alt="Canvas Studioのレイヤーパネル。ベース、サン、山、水面の4レイヤーが並び、表示切替、名前、合成モード、ストローク色の固定、不透明度、削除ボタンが表示されている。"
               >
             </div>
           </div>
@@ -170,14 +170,45 @@
             <span class="feature-tag">02 / Layers</span>
             <h3>レイヤーで重ねて、仕上げをコントロール</h3>
             <p>
-              背景の上に新しいレイヤーを重ね、色や不透明度を変えながら作品を育てます。
-              レイヤー操作もUNDO／REDOの履歴に含まれます。
+              背景の上に新しいレイヤーを重ね、色や不透明度、合成モードを変えながら作品を育てます。
+              レイヤーごとにストローク色を固定し、パレットの色に左右されない描画もできます。
             </p>
             <ul class="checks">
+              <li>合成モードは「そのまま／乗算／減算」の3種類</li>
+              <li>レイヤーごとにストローク色を固定し、パレット選択を無視</li>
               <li>選択中のレイヤーの直上に新規レイヤーを追加</li>
               <li>目のアイコンで表示／非表示を切り替え</li>
               <li>不透明度は0〜100%をスライダーで調整</li>
               <li>名前変更、選択レイヤーの消去、削除に対応</li>
+            </ul>
+          </div>
+        </article>
+
+        <article class="feature-row">
+          <div class="feature-media">
+            <div class="shot-frame">
+              <img
+                src="assets/screenshots/selection.png"
+                width="1440"
+                height="1000"
+                loading="lazy"
+                alt="Canvas Studioの投げ縄選択。キャンバス中央に珊瑚色の選択範囲が表示され、赤いストロークは範囲内だけに描かれている。右側のツールパネルに選択範囲の状態と解除ボタンが表示されている。"
+              >
+            </div>
+          </div>
+          <div class="feature-copy">
+            <span class="feature-tag">03 / Scope</span>
+            <h3>投げ縄と色範囲で、描く場所を絞り込む</h3>
+            <p>
+              投げ縄で囲んだ多角形、またはクリックした色から連続する領域だけを選択。
+              ブラシと消しゴムは選択範囲内にだけ作用し、範囲外の作品を守ります。
+            </p>
+            <ul class="checks">
+              <li>投げ縄はドラッグで閉じた多角形を作り、境界線と珊瑚色の着色で表示</li>
+              <li>色範囲はクリックした色を起点に、隣接する画素を連続領域として選択</li>
+              <li>境界線の段階は1〜255。初期値24で、色の差が大きい画素を境界として除外</li>
+              <li>選択範囲の設定・解除はUNDO／REDOに対応</li>
+              <li>成功後はブラシに自動で切り替わり、「選択を解除」で制限を外せる</li>
             </ul>
           </div>
         </article>
@@ -188,9 +219,9 @@
               <img
                 src="assets/screenshots/palette.png"
                 width="378"
-                height="297"
+                height="334"
                 loading="lazy"
-                alt="Canvas Studioのカラーパレット。12色のプリセットと4つのカスタム色、カラーピッカー、パレットへ追加ボタンが表示されている。"
+                alt="Canvas Studioのカラーパレット。ストローク色ルール、12色のプリセットと4つのカスタム色、カラーピッカー、パレットへ追加ボタンが表示されている。"
               >
             </div>
             <span class="feature-tag">Color</span>
@@ -198,6 +229,7 @@
             <p>
               12色のプリセットに加えて、カラーピッカーから自由な色を選べます。
               よく使う色はパレットへ追加し、不要なカスタム色は×で削除できます。
+              パレット上部には、現在のストローク色（通常の選択色または固定色）が表示されます。
             </p>
           </article>
 
@@ -205,8 +237,8 @@
             <div class="card-shot strip">
               <img
                 src="assets/screenshots/history.png"
-                width="338"
-                height="35"
+                width="368"
+                height="36"
                 loading="lazy"
                 alt="Canvas Studioの履歴バー。元に戻す、やり直すボタンと履歴ラベルが表示されている。"
               >
@@ -215,7 +247,8 @@
             <h3>迷わず試せる、60操作の履歴</h3>
             <p>
               ボタンでもキーボードでも元に戻す／やり直すが可能。
-              ストローク、消しゴム、レイヤーの表示切替や不透明度、名前変更、消去、削除を履歴に記録します。
+              ストローク、消しゴム、レイヤーの表示切替・不透明度・名前変更・消去・削除、
+              合成モード、ストローク色の固定、範囲選択の設定・解除を履歴に記録します。
             </p>
           </article>
 
@@ -224,7 +257,7 @@
               <img
                 src="assets/screenshots/export.png"
                 width="1600"
-                height="1100"
+                height="1300"
                 loading="lazy"
                 alt="Canvas StudioでPNG保存を実行した画面。画面下部に保存完了のトーストが表示されている。"
               >
@@ -232,9 +265,10 @@
             <span class="feature-tag">Export</span>
             <h3>表示レイヤーを、そのままPNGに</h3>
             <p>
-              書き出しは実際のキャンバスサイズ。表示中のレイヤーを合成し、
+              書き出しは実際のキャンバスサイズ。表示中のレイヤーを各合成モードで合成し、
               背景を隠したり消した部分は透明として保存されます。
-              ファイル名は oekaki-幅×高さ.png。
+              選択範囲の着色や境界線は編集用オーバーレイなのでPNGには含まれません。
+              ファイル名は oekaki-幅x高さ.png。
             </p>
           </article>
         </div>
@@ -245,7 +279,7 @@
               <img
                 src="assets/screenshots/new-canvas.png"
                 width="1600"
-                height="1100"
+                height="1300"
                 loading="lazy"
                 alt="Canvas Studioの新規キャンバス確認ダイアログ。1600 × 1200 pxのキャンバスを作成し、現在の作品と履歴がリセットされることが表示されている。"
               >
@@ -288,8 +322,8 @@
             </p>
             <ul class="checks">
               <li>キャンバスの縦横比を維持してフィット</li>
-              <li>パレット、ツール、レイヤーは縦に並ぶ</li>
-              <li>描画、消しゴム、UNDO／REDOはそのまま利用可能</li>
+              <li>パレット、ツール、レイヤーは縦に並び、投げ縄・色範囲選択も使える</li>
+              <li>描画、消しゴム、合成モード、UNDO／REDOはそのまま利用可能</li>
             </ul>
           </div>
         </article>
@@ -321,21 +355,21 @@
             <span class="step-number" aria-hidden="true">2</span>
             <div>
               <h3>色と太さを選ぶ</h3>
-              <p>パレットの色をクリック。線幅はスライダーかプリセットで調整。</p>
+              <p>パレットの色をクリック。線幅はスライダーかプリセットで調整し、レイヤーごとに色を固定することもできます。</p>
             </div>
           </article>
           <article class="step-card">
             <span class="step-number" aria-hidden="true">3</span>
             <div>
               <h3>ドラッグで描く</h3>
-              <p>キャンバスをドラッグ。消しゴムに切り替えれば透明化できます。</p>
+              <p>キャンバスをドラッグ。消しゴムで透明化でき、投げ縄や色範囲で描く場所を絞り込めます。</p>
             </div>
           </article>
           <article class="step-card">
             <span class="step-number" aria-hidden="true">4</span>
             <div>
               <h3>整えてPNG保存</h3>
-              <p>レイヤーと履歴で調整し、表示中の作品を実サイズのPNGで保存。</p>
+              <p>レイヤーの合成モードと履歴で調整し、表示中の作品を実サイズのPNGで保存。</p>
             </div>
           </article>
         </div>
@@ -411,8 +445,32 @@
             <div class="faq-body">
               <p>
                 最大60操作です。古い履歴は破棄されます。
-                ストローク、消しゴム、レイヤーの追加・削除・表示切替・不透明度・名前変更・消去が対象です。
+                ストローク、消しゴム、レイヤーの追加・削除・表示切替・不透明度・名前変更・消去、
+                合成モード、ストローク色の固定／固定色変更、選択範囲の設定・解除が対象です。
                 レイヤーの選択状態やパレットの追加・削除は履歴に記録されません。
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>「乗算」「減算」の合成モードはどう違う？</summary>
+            <div class="faq-body">
+              <p>
+                「そのまま」は上レイヤーを下に重ねる通常の合成です。
+                「乗算」は重なる色の各チャンネルを掛け合わせて暗くします。
+                「減算」は下の色から上の色をチャンネルごとに引き、0未満は0にします。
+                設定はレイヤーごとに選べ、PNG保存にも反映されます。
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>選択範囲を解除するには？</summary>
+            <div class="faq-body">
+              <p>
+                ツールパネルの「選択を解除」をクリックします。投げ縄・色範囲の成功後はブラシに自動で切り替わりますが、
+                選択範囲が残っている間はブラシと消しゴムが範囲内にだけ作用します。
+                選択範囲の設定・解除はUNDO／REDOで戻せます。
               </p>
             </div>
           </details>

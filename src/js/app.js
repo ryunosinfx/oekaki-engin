@@ -4,10 +4,12 @@
  *   config.js       defaults / validation
  *   palette.js      color palette model
  *   stroke.js       vector strokes and their rendering
- *   layers.js       layer canvases and stack management
+ *   layers.js       layer canvases, blend modes, fixed colors, stack management
+ *   selection.js    lasso and color-range selection models
  *   history.js      generic UNDO/REDO stack
- *   renderer.js     layer + preview compositor
- *   stroke-engine.js pointer drag handling
+ *   renderer.js     layer blend compositor, selection overlays, previews
+ *   stroke-engine.js pointer drag handling and selection clipping
+ *   selection-engine.js lasso/color-range pointer tool
  *   exporter.js     PNG output
  *   ui.js           DOM controls
  */
@@ -18,6 +20,7 @@ import { LayerManager } from './layers.js';
 import { HistoryManager } from './history.js';
 import { CanvasRenderer } from './renderer.js';
 import { StrokeEngine } from './stroke-engine.js';
+import { SelectionEngine } from './selection-engine.js';
 import { exportPng } from './exporter.js';
 import { StudioUI } from './ui.js';
 
@@ -47,9 +50,12 @@ let ui = null;
 /** @type {StrokeEngine | null} */
 let engine = null;
 
+/** @type {SelectionEngine | null} */
+let selectionEngine = null;
+
 function undo() {
-  if (engine?.isDrawing()) {
-    ui?.showToast('描画中は元に戻せません。ドラッグを終えてから実行してください。');
+  if (engine?.isDrawing() || selectionEngine?.isSelecting()) {
+    ui?.showToast('描画・範囲選択中は元に戻せません。操作を終えてから実行してください。');
     return;
   }
 
@@ -59,11 +65,12 @@ function undo() {
   renderer.requestComposite();
   ui?.refreshHistory();
   ui?.refreshLayers();
+  ui?.refreshTools();
 }
 
 function redo() {
-  if (engine?.isDrawing()) {
-    ui?.showToast('描画中はやり直せません。ドラッグを終えてから実行してください。');
+  if (engine?.isDrawing() || selectionEngine?.isSelecting()) {
+    ui?.showToast('描画・範囲選択中はやり直せません。操作を終えてから実行してください。');
     return;
   }
 
@@ -73,6 +80,7 @@ function redo() {
   renderer.requestComposite();
   ui?.refreshHistory();
   ui?.refreshLayers();
+  ui?.refreshTools();
 }
 
 /**
@@ -81,6 +89,7 @@ function redo() {
  */
 function createDocument(size) {
   engine?.cancelStroke();
+  selectionEngine?.cancelSelection();
 
   layerManager.width = size.width;
   layerManager.height = size.height;
@@ -114,6 +123,22 @@ engine = new StrokeEngine({
   onCommit: () => {
     ui?.refreshHistory();
     ui?.refreshLayers();
+  },
+});
+
+selectionEngine = new SelectionEngine({
+  canvas,
+  layerManager,
+  renderer,
+  history,
+  getTool: () => ui.getTool(),
+  onMessage: (message, options) => ui?.showToast(message, options),
+  onCommit: () => {
+    ui?.refreshHistory();
+    ui?.refreshLayers();
+    // After a selection is created, switch to the brush so strokes can be
+    // restricted to the new region immediately.
+    ui?.setTool('brush');
   },
 });
 

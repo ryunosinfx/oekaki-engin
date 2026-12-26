@@ -38,15 +38,18 @@ export class Stroke {
 export class StrokeRenderer {
   /**
    * Draw a complete stroke onto a 2D canvas context.
+   * `modeOverride` lets callers rasterize the stroke shape with source-over
+   * before applying an eraser's destination-out mode to the target layer.
    * @param {CanvasRenderingContext2D} ctx
    * @param {Stroke} stroke
+   * @param {string} [modeOverride]
    */
-  static draw(ctx, stroke) {
+  static draw(ctx, stroke, modeOverride = stroke.mode) {
     const points = stroke.points;
     if (!points.length) return;
 
     ctx.save();
-    ctx.globalCompositeOperation = stroke.mode;
+    ctx.globalCompositeOperation = modeOverride;
     ctx.strokeStyle = stroke.color;
     ctx.fillStyle = stroke.color;
     ctx.lineWidth = stroke.width;

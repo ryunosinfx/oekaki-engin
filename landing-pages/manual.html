@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#f7f3ea">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23ff6b6b'/%3E%3Ccircle cx='16' cy='16' r='7' fill='%23f6efe3'/%3E%3C/svg%3E">
   <title>Canvas Studio マニュアル — ブラウザで描くお絵描きツール</title>
-  <meta name="description" content="Canvas StudioのHTMLマニュアル。画面構成、キャンバス作成、描画・消去、カラーパレット、レイヤー、UNDO／REDO、PNG保存、ショートカットをスクリーンショット付きで解説。">
+  <meta name="description" content="Canvas StudioのHTMLマニュアル。画面構成、キャンバス作成、描画・消去、カラーパレット、レイヤーの合成モードと色固定、投げ縄・色範囲選択、UNDO／REDO、PNG保存、ショートカットをスクリーンショット付きで解説。">
   <link rel="stylesheet" href="assets/base.css">
   <link rel="stylesheet" href="assets/manual.css">
 </head>
@@ -44,8 +44,8 @@
         <h1>Canvas Studio マニュアル</h1>
         <p class="lead">
           このページはブラウザでそのまま読めるHTMLマニュアルです。
-          画面の構成から、描画、レイヤー、UNDO／REDO、PNG保存まで、
-          実際のスクリーンショットを見ながら操作を確認できます。
+          画面の構成から、描画、レイヤーの合成モードと色固定、範囲選択、
+          UNDO／REDO、PNG保存まで、実際のスクリーンショットを見ながら操作を確認できます。
         </p>
         <ul class="manual-meta" aria-label="マニュアル情報">
           <li>スクリーンショット付き</li>
@@ -76,19 +76,22 @@
             <a href="#layers"><span class="toc-index">05</span>レイヤー</a>
           </li>
           <li>
-            <a href="#history"><span class="toc-index">06</span>UNDO／REDO</a>
+            <a href="#selection"><span class="toc-index">06</span>範囲選択</a>
           </li>
           <li>
-            <a href="#export"><span class="toc-index">07</span>PNGで保存</a>
+            <a href="#history"><span class="toc-index">07</span>UNDO／REDO</a>
           </li>
           <li>
-            <a href="#shortcuts"><span class="toc-index">08</span>ショートカット</a>
+            <a href="#export"><span class="toc-index">08</span>PNGで保存</a>
           </li>
           <li>
-            <a href="#faq"><span class="toc-index">09</span>困ったとき・FAQ</a>
+            <a href="#shortcuts"><span class="toc-index">09</span>ショートカット</a>
           </li>
           <li>
-            <a href="#specs"><span class="toc-index">10</span>仕様と制限</a>
+            <a href="#faq"><span class="toc-index">10</span>困ったとき・FAQ</a>
+          </li>
+          <li>
+            <a href="#specs"><span class="toc-index">11</span>仕様と制限</a>
           </li>
         </ol>
       </aside>
@@ -133,14 +136,16 @@
             <li>
               <strong>カラーパレット</strong>
               プリセット色、カラーピッカー、カスタム色の追加・削除を行います。
+              上部の「ストローク色ルール」で、現在の描画色（選択色または固定色）を確認できます。
             </li>
             <li>
               <strong>描画ツール</strong>
-              ブラシ／消しゴムの切り替えと、線幅（1〜128px）の調整を行います。
+              ブラシ／消しゴム／投げ縄／色範囲の切り替え、線幅（1〜128px）、色範囲の境界線（1〜255段階）、
+              選択範囲の状態表示と「選択を解除」を行います。
             </li>
             <li>
               <strong>レイヤー</strong>
-              表示切替、サムネイル、名前、不透明度、消去、削除を操作します。
+              表示切替、サムネイル、名前、合成モード、ストローク色の固定、不透明度、消去、削除を操作します。
             </li>
           </ul>
 
@@ -173,7 +178,7 @@
             <img
               src="assets/screenshots/new-canvas.png"
               width="1600"
-              height="1100"
+              height="1300"
               loading="lazy"
               alt="Canvas Studioの新規キャンバス確認ダイアログ。1600 × 1200 pxの新規作成と、現在の作品と履歴がリセットされる旨が表示されている。"
             >
@@ -285,6 +290,7 @@
           <p>
             カラーパレットには12色のプリセットがあります。
             パレットの色をクリックすると描画色が切り替わり、右上の現在色表示とカラーピッカーにも反映されます。
+            パレット上部の「ストローク色ルール」には、通常は選択中の色、固定色を設定したレイヤーでは固定色が表示されます。
             色の選択は履歴に記録されません。
           </p>
 
@@ -292,12 +298,13 @@
             <img
               src="assets/screenshots/palette.png"
               width="378"
-              height="297"
+              height="334"
               loading="lazy"
-              alt="Canvas Studioのカラーパレット。プリセット12色とカスタム色4つ、カラーピッカー、パレットへ追加ボタンが表示されている。"
+              alt="Canvas Studioのカラーパレット。ストローク色ルール、プリセット12色とカスタム色4つ、カラーピッカー、パレットへ追加ボタンが表示されている。"
             >
             <figcaption>
               カスタム色を追加したパレットの例。カスタム色には右上に削除用の「×」が表示されます。
+              上部にはストローク色ルールが表示されます。
             </figcaption>
           </figure>
 
@@ -345,12 +352,13 @@
             <img
               src="assets/screenshots/layers.png"
               width="378"
-              height="441"
+              height="474"
               loading="lazy"
-              alt="Canvas Studioのレイヤーパネル。ベース、サン、山、水面の4レイヤーが並び、表示切替、名前、不透明度、削除ボタンがある。"
+              alt="Canvas Studioのレイヤーパネル。ベース、サン、山、水面の4レイヤーが並び、表示切替、名前、合成モード、ストローク色の固定、不透明度、削除ボタンがある。"
             >
             <figcaption>
-              4レイヤーの例。各レイヤー行には目の表示切替、サムネイル、名前、不透明度、削除ボタンがあります。
+              4レイヤーの例。各レイヤー行には表示切替、サムネイル、名前、合成モード、色固定のチェックと固定色、
+              不透明度、削除ボタンがあります。
             </figcaption>
           </figure>
 
@@ -358,23 +366,134 @@
           <ul>
             <li><strong>表示切替</strong> 目のアイコンをクリックすると、レイヤーを非表示／表示にします。非表示レイヤーは描画にもPNG保存にも含まれません。</li>
             <li><strong>名前</strong> 名前欄をクリックして編集し、Enterで確定します。空白だけの名前は元の名前に戻ります。</li>
+            <li><strong>合成モード</strong> 「そのまま／乗算／減算」のプルダウンで、このレイヤーを下のレイヤーにどう合成するか選びます。</li>
+            <li><strong>ストローク色の固定</strong> 「固定」のチェックと横の色欄で、このレイヤーだけで使う描画色を指定します。</li>
             <li><strong>不透明度</strong> 各行のスライダーで0〜100%を調整します。値は右側のパーセント表示に反映されます。</li>
             <li><strong>消去</strong> 選択中のレイヤー内容だけを消します。レイヤー自体は残ります。</li>
             <li><strong>削除</strong> レイヤーを削除します。最後の1レイヤーは削除できません。</li>
           </ul>
 
+          <h3>合成モード（そのまま／乗算／減算）</h3>
+          <p>
+            合成モードはレイヤーごとに設定され、下のレイヤーから上へ合成するときに使われます。
+            PNG保存にも同じ合成結果が反映されます。
+          </p>
+          <ul>
+            <li>
+              <strong>そのまま</strong>
+              上レイヤーを通常の描画として重ねます。不透明な上の画素は下の色を覆い、透明な部分は下の色が見えます。
+            </li>
+            <li>
+              <strong>乗算</strong>
+              重なる画素の色チャンネルを掛け合わせます。白は相手の色を変えず、色同士が重なると暗くなります。
+            </li>
+            <li>
+              <strong>減算</strong>
+              下レイヤーの色から上レイヤーの色をチャンネルごとに引き、0未満は0にします。
+              上レイヤーの透明部分は減算に影響しません。消しゴムの「透明化」とは別の合成処理です。
+            </li>
+          </ul>
+
+          <h3>レイヤーごとのストローク色固定</h3>
+          <p>
+            レイヤー行の「固定」をチェックすると、そのレイヤーのブラシストロークはパレットの選択色を使わず、
+            横の固定色欄で指定した色を使います。固定色欄は16進カラー（例：<code>#111827</code>）で変更できます。
+            ツールパネル付近のストローク色ルールにも固定色が表示されます。固定色は今後のストロークに適用され、
+            すでに描いた画素の色は変更しません。消しゴムの透明化には色を使いません。
+          </p>
+          <ul>
+            <li>固定を解除すると、そのレイヤーは再びパレットの選択色を使います。</li>
+            <li>固定色の指定はレイヤーごとに独立します。別のレイヤーに切り替えると、そのレイヤーの設定が使われます。</li>
+            <li>固定の切り替えと固定色の変更はUNDO／REDOで戻せます。</li>
+          </ul>
+
           <div class="callout">
             <p>
-              レイヤーの追加、削除、表示切替、不透明度、名前変更、消去はUNDO／REDOで戻せます。
+              レイヤーの追加、削除、表示切替、不透明度、名前変更、消去、合成モード、
+              ストローク色の固定／固定色変更はUNDO／REDOで戻せます。
               ただし<strong>レイヤーの選択状態そのもの</strong>は履歴に記録されません。
               ドラッグによるレイヤーの並び替えは未実装です。
             </p>
           </div>
         </section>
 
-        <!-- 06 History -->
+        <!-- 06 Selection -->
+        <section class="manual-section" id="selection" aria-labelledby="selection-title">
+          <p class="section-kicker">06 / Selection</p>
+          <h2 id="selection-title">範囲選択（投げ縄・色範囲）</h2>
+          <p>
+            ブラシと消しゴムの効果を、選択中のレイヤーに設定した範囲内だけに限定する機能です。
+            選択範囲はレイヤーごとに1つ保持され、新しく選択すると置き換わります。
+            投げ縄または色範囲の選択が成功すると、描画ツールは自動でブラシに切り替わります。
+          </p>
+
+          <h3>投げ縄選択</h3>
+          <p>
+            描画ツールの「投げ縄」をクリックし、キャンバス上をドラッグして閉じた多角形を描きます。
+            指を離すと輪郭が自動で閉じ、内部が選択範囲になります。
+            選択範囲は珊瑚色の着色と破線の境界線で表示されます。
+            3点以上の輪郭と正の面積が必要です。
+          </p>
+
+          <figure class="figure">
+            <img
+              src="assets/screenshots/selection.png"
+              width="1440"
+              height="1000"
+              loading="lazy"
+              alt="Canvas Studioの投げ縄選択。キャンバス中央の四角形が珊瑚色で着色され、破線の境界線があり、赤いストロークは範囲内だけに描かれている。ツールパネルに選択範囲の状態と解除ボタンがある。"
+            >
+            <figcaption>
+              投げ縄で中央を囲み、赤いストロークを左右へ引いた例。
+              ストロークは選択範囲の外側では描かれません。
+            </figcaption>
+          </figure>
+
+          <h3>色範囲選択（境界線のn段階）</h3>
+          <p>
+            描画ツールの「色範囲」をクリックすると、境界線の段階スライダー（1〜255、初期値24）が表示されます。
+            キャンバス上の起点をクリックすると、その時点の確定済み合成画像から、隣接する画素を連続領域として選択します。
+            起点の色とのRGBAの差が境界線の段階未満の画素は選択され、差が段階以上の画素は境界として除外されます。
+            段階を小さくすると近い色だけが選ばれ、大きくすると選択領域が広がります。
+            透明な起点は選択できず、トーストで通知されます。離れた同色の領域はまとめて選択されません。
+          </p>
+
+          <figure class="figure">
+            <img
+              src="assets/screenshots/color-select.png"
+              width="1440"
+              height="1000"
+              loading="lazy"
+              alt="Canvas Studioの色範囲選択。中央の赤い塊が珊瑚色で着色され、境界線で区切られ、青いストロークは赤い塊の範囲内だけに描かれている。ツールパネルに色範囲の状態が表示されている。"
+            >
+            <figcaption>
+              赤い塊を起点に色範囲を選択し、青いストロークを引いた例。
+              色範囲は着色で表示され、選択領域の外側にはストロークが描かれません。
+            </figcaption>
+          </figure>
+
+          <h3>選択範囲の操作と注意点</h3>
+          <ul>
+            <li>選択範囲は<strong>選択中のレイヤー</strong>に設定されます。ブラシと消しゴムは選択範囲内の画素だけを描画・透明化し、範囲外は変更されません。</li>
+            <li>投げ縄は着色と破線の境界線、色範囲は着色のみで表示されます。どちらも編集用のオーバーレイで、PNG保存や色範囲の判定には含まれません。</li>
+            <li>色範囲の判定には、表示中のレイヤーを合成した確定済みの画像を使います。選択オーバーレイ自体は判定材料になりません。</li>
+            <li>ツールパネルに「選択範囲（レイヤー名）: 投げ縄／色範囲（境界線n段階 / 画素数）」が表示されます。「選択を解除」は選択範囲がないときは無効です。</li>
+            <li>選択範囲の設定・置き換え・解除はUNDO／REDOの履歴に記録されます。解除するとブラシと消しゴムは再びキャンバス全体に作用します。</li>
+            <li>ストロークは確定時の選択範囲を記憶し、REDOでも同じ範囲でクリップされます。範囲選択のドラッグ中はUNDO／REDOを実行できません。新規キャンバス作成は選択範囲も解除します。</li>
+          </ul>
+
+          <div class="callout">
+            <p>
+              色範囲の「境界線」は色の差の判定基準であり、輪郭線を描く機能ではありません。
+              同じ色でも隣接していない領域は別の領域として扱われます。
+              境界線の段階やツールの切り替え自体は、UNDO／REDOの履歴に記録されません。
+            </p>
+          </div>
+        </section>
+
+        <!-- 07 History -->
         <section class="manual-section" id="history" aria-labelledby="history-title">
-          <p class="section-kicker">06 / Undo · Redo</p>
+          <p class="section-kicker">07 / Undo · Redo</p>
           <h2 id="history-title">UNDO／REDO</h2>
           <p>
             ワークスペースバーの「元に戻す」「やり直す」ボタンで履歴を操作できます。
@@ -384,51 +503,55 @@
           <figure class="figure compact strip">
             <img
               src="assets/screenshots/history.png"
-              width="338"
-              height="35"
+              width="368"
+              height="36"
               loading="lazy"
               alt="Canvas Studioの履歴バー。元に戻す、やり直すボタンと履歴ラベルが表示されている。"
             >
             <figcaption>
-              2本描いて1本を戻した直後の履歴バー。元に戻す／やり直すの両ボタンが有効で、
-              「最後: ストローク」のラベルが表示されています。
+              元に戻す／やり直すボタンと履歴ラベルの例。履歴ラベルには最後の操作と状態が表示されます。
             </figcaption>
           </figure>
 
           <h3>履歴に記録される操作</h3>
           <ul>
-            <li>ブラシ、消しゴムのストローク</li>
+            <li>ブラシ、消しゴムのストローク（選択範囲内に限定されたストロークも含む）</li>
             <li>レイヤーの追加、削除、表示切替</li>
             <li>レイヤーの不透明度変更、名前変更、選択レイヤーの消去</li>
+            <li>レイヤーの合成モード変更</li>
+            <li>ストローク色の固定切り替え、固定色の変更</li>
+            <li>投げ縄・色範囲の選択設定、置き換え、解除</li>
           </ul>
 
           <h3>履歴に記録されない操作</h3>
           <ul>
-            <li>レイヤーの選択状態</li>
-            <li>カラーパレットの追加・削除</li>
-            <li>ブラシ／消しゴムの切り替え、線幅の変更</li>
+            <li>レイヤーの選択状態そのもの（どのレイヤーを操作中か）</li>
+            <li>カラーパレットの色選択、追加・削除</li>
+            <li>ブラシ／消しゴム／投げ縄／色範囲の切り替え、線幅や色範囲の境界線の変更</li>
           </ul>
 
           <h3>UNDOの仕組みと注意点</h3>
           <p>
             ストロークは描画時に、描いた範囲のピクセルをスナップショットとして保存します。
             UNDOはその範囲を元の状態に戻し、REDOはストロークを描き直します。
-            レイヤー操作は、追加・削除・消去などの状態をコマンドで復元します。
+            ストロークは確定時の選択範囲を記憶しているため、REDOでも同じ範囲でクリップされます。
+            レイヤー操作、合成モード、色固定、選択範囲の設定・解除は、状態をコマンドで復元します。
           </p>
           <div class="callout">
             <p>
-              描画中（ドラッグ中）はUNDO／REDOを実行できません。ストロークを確定してから操作してください。
+              描画中（ドラッグ中）や投げ縄の範囲選択中はUNDO／REDOを実行できません。
+              ストロークや選択範囲を確定してから操作してください。
               レイヤー名などのテキスト入力中は、ブラウザ標準のテキスト編集UNDO／REDOが優先されます。
             </p>
           </div>
         </section>
 
-        <!-- 07 Export -->
+        <!-- 08 Export -->
         <section class="manual-section" id="export" aria-labelledby="export-title">
-          <p class="section-kicker">07 / Export</p>
+          <p class="section-kicker">08 / Export</p>
           <h2 id="export-title">PNGで保存</h2>
           <p>
-            ヘッダーの「PNGで保存」をクリックすると、表示中のレイヤーを合成し、
+            ヘッダーの「PNGで保存」をクリックすると、表示中のレイヤーを各合成モードで合成し、
             実際のキャンバスサイズのPNGをダウンロードします。
           </p>
 
@@ -436,7 +559,7 @@
             <img
               src="assets/screenshots/export.png"
               width="1600"
-              height="1100"
+              height="1300"
               loading="lazy"
               alt="Canvas StudioでPNG保存を実行した画面。画面下部に保存完了のトーストが表示されている。"
             >
@@ -448,8 +571,9 @@
           <h3>保存される内容</h3>
           <ul>
             <li>画像サイズは現在のキャンバス幅・高さそのままです（例：1200×800px）。</li>
-            <li>表示中のレイヤーだけを、下から上へ合成します。背景レイヤーを非表示にした場合、背景色は含まれず透明になります。</li>
-            <li>消しゴムで透明化した部分も透明として保存されます。</li>
+            <li>表示中のレイヤーだけを、下から上へ、レイヤーごとの合成モード（そのまま／乗算／減算）で合成します。</li>
+            <li>背景レイヤーを非表示にした場合、背景色は含まれず透明になります。消しゴムで透明化した部分も透明として保存されます。</li>
+            <li>投げ縄・色範囲の着色や境界線は編集用オーバーレイなのでPNGには含まれません。選択範囲内に描かれたストロークは、クリップされた形で保存されます。</li>
             <li>描画中の未確定ストロークはプレビュー表示であり、確定済みの内容が保存対象です。</li>
             <li>ファイル名は <code>oekaki-幅x高さ.png</code> です。</li>
           </ul>
@@ -462,12 +586,13 @@
           </div>
         </section>
 
-        <!-- 08 Shortcuts -->
+        <!-- 09 Shortcuts -->
         <section class="manual-section" id="shortcuts" aria-labelledby="shortcuts-title">
-          <p class="section-kicker">08 / Shortcuts</p>
+          <p class="section-kicker">09 / Shortcuts</p>
           <h2 id="shortcuts-title">キーボードショートカット</h2>
           <p>
             描画画面では、キーボードからUNDO／REDOを実行できます。
+            描画中や投げ縄の範囲選択中は実行できません。
             テキスト入力中はブラウザ標準のテキスト編集が優先されます。
           </p>
 
@@ -484,7 +609,7 @@
                 <tr>
                   <td>元に戻す</td>
                   <td><kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>Z</kbd></td>
-                  <td>描画中は実行できません。</td>
+                  <td>描画・範囲選択中は実行できません。</td>
                 </tr>
                 <tr>
                   <td>やり直す</td>
@@ -506,9 +631,9 @@
           </div>
         </section>
 
-        <!-- 09 FAQ -->
+        <!-- 10 FAQ -->
         <section class="manual-section" id="faq" aria-labelledby="faq-title">
-          <p class="section-kicker">09 / Help</p>
+          <p class="section-kicker">10 / Help</p>
           <h2 id="faq-title">困ったとき・FAQ</h2>
           <p>
             使い始めで迷いやすい点をまとめています。該当する項目をクリックすると回答が開きます。
@@ -544,9 +669,32 @@
               <summary>UNDOボタンが押せない／反応しない</summary>
               <div class="faq-body">
                 <p>
-                  履歴が空のとき、または描画中（ドラッグ中）は実行できません。
-                  ストロークを確定してから操作してください。
+                  履歴が空のとき、描画中（ドラッグ中）、または投げ縄の範囲選択中は実行できません。
+                  ストロークや選択範囲を確定してから操作してください。
                   テキスト入力中はブラウザ標準のテキスト編集UNDOが優先されます。
+                </p>
+              </div>
+            </details>
+
+            <details class="faq-item">
+              <summary>「乗算」「減算」の合成モードはどう違う？</summary>
+              <div class="faq-body">
+                <p>
+                  「そのまま」は上のレイヤーを通常の描画として重ねます。
+                  「乗算」は重なる色の各チャンネルを掛け合わせて暗くします。
+                  「減算」は下の色から上の色をチャンネルごとに引き、0未満は0にします。
+                  透明な上の部分は合成に影響しません。設定はレイヤーごとに選べ、PNG保存にも反映されます。
+                </p>
+              </div>
+            </details>
+
+            <details class="faq-item">
+              <summary>選択範囲を解除するには？</summary>
+              <div class="faq-body">
+                <p>
+                  ツールパネルの「選択を解除」をクリックします。投げ縄・色範囲の成功後はブラシに自動で切り替わりますが、
+                  選択範囲が残っている間はブラシと消しゴムが範囲内にだけ作用します。
+                  解除するとキャンバス全体に描けます。選択範囲の設定・解除はUNDO／REDOで戻せます。
                 </p>
               </div>
             </details>
@@ -566,7 +714,7 @@
               <div class="faq-body">
                 <p>
                   カラーパレットの追加・削除や色の選択は、UNDO／REDOの履歴に含まれません。
-                  履歴の対象はストロークとレイヤー操作です。
+                  履歴の対象はストローク、レイヤー操作、合成モード、ストローク色の固定、範囲選択の設定・解除です。
                 </p>
               </div>
             </details>
@@ -584,9 +732,9 @@
           </div>
         </section>
 
-        <!-- 10 Specs -->
+        <!-- 11 Specs -->
         <section class="manual-section" id="specs" aria-labelledby="specs-title">
-          <p class="section-kicker">10 / Specifications</p>
+          <p class="section-kicker">11 / Specifications</p>
           <h2 id="specs-title">仕様と制限</h2>
           <p>
             現在の実装で保証している範囲をまとめています。
@@ -615,7 +763,7 @@
                 </tr>
                 <tr>
                   <td>描画ツール</td>
-                  <td>ブラシ（通常描画）／消しゴム（透明化）</td>
+                  <td>ブラシ（通常描画）／消しゴム（透明化）／投げ縄（多角形選択）／色範囲（n段階の色選択）</td>
                 </tr>
                 <tr>
                   <td>カラーパレット</td>
@@ -623,15 +771,29 @@
                 </tr>
                 <tr>
                   <td>レイヤー</td>
-                  <td>表示切替、名前変更、不透明度0〜100%、消去、削除。並び替えは未実装</td>
+                  <td>
+                    表示切替、名前変更、合成モード（そのまま／乗算／減算）、ストローク色の固定、
+                    不透明度0〜100%、消去、削除。並び替えは未実装
+                  </td>
+                </tr>
+                <tr>
+                  <td>範囲選択</td>
+                  <td>
+                    投げ縄（3点以上の閉じた多角形）／色範囲（起点から4隣接の連続領域）。
+                    境界線は1〜255段階、初期値24。RGBAの差が段階以上の画素を境界として除外。
+                    選択はレイヤーごとに1つ保持
+                  </td>
                 </tr>
                 <tr>
                   <td>UNDO／REDO</td>
-                  <td>最大60操作。ストロークとレイヤー操作が対象</td>
+                  <td>最大60操作。ストローク、レイヤー操作、合成モード、色固定、範囲選択の設定・解除が対象</td>
                 </tr>
                 <tr>
                   <td>PNG保存</td>
-                  <td>表示レイヤーを実サイズで合成。<code>oekaki-幅x高さ.png</code></td>
+                  <td>
+                    表示中のレイヤーを各行の合成モードで実サイズ合成。
+                    選択範囲の着色・境界線は含まない。<code>oekaki-幅x高さ.png</code>
+                  </td>
                 </tr>
                 <tr>
                   <td>実行環境</td>
@@ -645,7 +807,7 @@
             <a class="next-card" href="../src/">
               <span>Open App</span>
               <h3>アプリを開いて描く</h3>
-              <p>実際のキャンバスで、色・レイヤー・UNDO／REDO・PNG保存を試します。</p>
+              <p>実際のキャンバスで、合成モード・色固定・投げ縄／色範囲選択・UNDO／REDO・PNG保存を試します。</p>
             </a>
             <a class="next-card" href="index.html">
               <span>Back to Landing Page</span>

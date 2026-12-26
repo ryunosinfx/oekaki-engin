@@ -16,6 +16,20 @@ export const HISTORY_LIMIT = 60;
 export const DEFAULT_LAYER_NAME = '背景';
 export const DEFAULT_BACKGROUND_COLOR = '#ffffff';
 
+export const DEFAULT_LAYER_FIXED_COLOR = '#111827';
+
+/** Layer composite modes offered in the UI. */
+export const LAYER_BLEND_MODES = Object.freeze([
+  { value: 'normal', label: 'そのまま' },
+  { value: 'multiply', label: '乗算' },
+  { value: 'subtract', label: '減算' },
+]);
+
+/** Color-selection boundary threshold: color differences of n steps or more are boundaries. */
+export const MIN_COLOR_BOUNDARY = 1;
+export const MAX_COLOR_BOUNDARY = 255;
+export const DEFAULT_COLOR_BOUNDARY = 24;
+
 /**
  * Starting palette. Every entry has a stable hex value and a human-readable name.
  * @type {ReadonlyArray<{value: string, name: string}>}

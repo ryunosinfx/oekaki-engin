@@ -8,12 +8,19 @@
 
 import {
   DEFAULT_BRUSH_SIZE,
+  DEFAULT_COLOR_BOUNDARY,
+  LAYER_BLEND_MODES,
   MAX_BRUSH_SIZE,
   MIN_BRUSH_SIZE,
+  normalizeHexColor,
   validateCanvasSize,
 } from './config.js';
 import { ColorPalette } from './palette.js';
 import { LayerManager } from './layers.js';
+import {
+  clampColorBoundary,
+  selectionSummary,
+} from './selection.js';
 
 const EYE_VISIBLE_SVG = `
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -61,9 +68,11 @@ export class StudioUI {
 
     this.currentTool = 'brush';
     this.brushSize = DEFAULT_BRUSH_SIZE;
+    this.colorBoundary = DEFAULT_COLOR_BOUNDARY;
 
     this._pendingCanvas = null;
     this._opacityBefore = new Map();
+    this._fixedColorBefore = new Map();
     this._toastTimer = null;
 
     this.elements = {
@@ -81,11 +90,19 @@ export class StudioUI {
       currentColorLabel: byId('current-color-label'),
       colorPicker: byId('color-picker'),
       addColorBtn: byId('add-color-btn'),
+      strokeRule: byId('stroke-rule'),
       toolBrush: byId('tool-brush'),
       toolEraser: byId('tool-eraser'),
+      toolLasso: byId('tool-lasso'),
+      toolColorSelect: byId('tool-color-select'),
       brushSizeInput: byId('brush-size'),
       brushSizeOutput: byId('brush-size-output'),
       sizePresets: byId('size-presets'),
+      colorBoundaryRow: byId('color-boundary-row'),
+      colorBoundaryInput: byId('color-boundary'),
+      colorBoundaryOutput: byId('color-boundary-output'),
+      selectionStatus: byId('selection-status'),
+      clearSelectionBtn: byId('clear-selection-btn'),
       layerCount: byId('layer-count'),
       addLayerBtn: byId('add-layer-btn'),
       clearLayerBtn: byId('clear-layer-btn'),
@@ -107,11 +124,33 @@ export class StudioUI {
 
   /** Style object consumed by StrokeEngine for each new stroke. */
   getStyle() {
+    const activeLayer = this.layerManager.getActiveLayer();
+    const color = activeLayer?.strokeColorLocked
+      ? activeLayer.fixedColor
+      : this.palette.selectedColor;
+
     return {
-      color: this.palette.selectedColor,
+      color,
       width: this.brushSize,
       tool: this.currentTool,
     };
+  }
+
+  /** Tool configuration consumed by SelectionEngine on pointer down. */
+  getTool() {
+    return {
+      tool: this.currentTool,
+      colorBoundary: this.colorBoundary,
+    };
+  }
+
+  /** Activate a drawing or selection tool. */
+  setTool(tool) {
+    if (tool !== 'brush' && tool !== 'eraser' && tool !== 'lasso' && tool !== 'color-select') {
+      return;
+    }
+    this.currentTool = tool;
+    this.refreshTools();
   }
 
   refreshAll() {
@@ -214,17 +253,19 @@ export class StudioUI {
     this.elements.addColorBtn.textContent = alreadyInPalette
       ? '追加済み'
       : 'パレットへ追加';
+    this.refreshStrokeRule();
   }
 
   refreshTools() {
-    this.elements.toolBrush.setAttribute(
-      'aria-pressed',
-      String(this.currentTool === 'brush'),
-    );
-    this.elements.toolEraser.setAttribute(
-      'aria-pressed',
-      String(this.currentTool === 'eraser'),
-    );
+    const toolButtons = [
+      [this.elements.toolBrush, 'brush'],
+      [this.elements.toolEraser, 'eraser'],
+      [this.elements.toolLasso, 'lasso'],
+      [this.elements.toolColorSelect, 'color-select'],
+    ];
+    for (const [button, tool] of toolButtons) {
+      button.setAttribute('aria-pressed', String(this.currentTool === tool));
+    }
 
     this.elements.brushSizeInput.value = String(this.brushSize);
     this.elements.brushSizeOutput.textContent = `${this.brushSize} px`;
@@ -234,6 +275,34 @@ export class StudioUI {
         'aria-pressed',
         String(Number(chip.dataset.size) === this.brushSize),
       );
+    }
+
+    this.elements.colorBoundaryInput.value = String(this.colorBoundary);
+    this.elements.colorBoundaryOutput.textContent = `${this.colorBoundary}段階`;
+    this.elements.colorBoundaryRow.hidden = this.currentTool !== 'color-select';
+
+    const activeLayer = this.layerManager.getActiveLayer();
+    const selection = activeLayer?.selection ?? null;
+    this.elements.selectionStatus.textContent = selection
+      ? `選択範囲 (${activeLayer.name}): ${selectionSummary(selection)}`
+      : '選択範囲なし';
+    this.elements.selectionStatus.classList.toggle('active', Boolean(selection));
+    this.elements.clearSelectionBtn.disabled = !selection;
+    this.refreshStrokeRule();
+  }
+
+  refreshStrokeRule() {
+    const activeLayer = this.layerManager.getActiveLayer();
+    const rule = this.elements.strokeRule;
+
+    if (activeLayer?.strokeColorLocked) {
+      rule.textContent =
+        `描画色: ${activeLayer.name} の固定色 ${activeLayer.fixedColor.toUpperCase()}`;
+      rule.classList.add('locked');
+    } else {
+      rule.textContent =
+        `描画色: パレットの選択色 ${this.palette.selectedColor.toUpperCase()}`;
+      rule.classList.remove('locked');
     }
   }
 
@@ -276,9 +345,12 @@ export class StudioUI {
       LayerManager.drawThumbnail(layer, thumbnail);
       row.append(thumbnail);
 
-      // Name + opacity
+      // Name, fixed stroke-color controls, opacity, and blend mode
       const info = document.createElement('div');
       info.className = 'layer-info';
+
+      const nameRow = document.createElement('div');
+      nameRow.className = 'layer-name-row';
 
       const nameInput = document.createElement('input');
       nameInput.type = 'text';
@@ -288,7 +360,31 @@ export class StudioUI {
       nameInput.dataset.layerId = layer.id;
       nameInput.setAttribute('aria-label', 'レイヤー名');
       nameInput.title = 'クリックして名前を編集';
-      info.append(nameInput);
+      nameRow.append(nameInput);
+
+      const colorLockLabel = document.createElement('label');
+      colorLockLabel.className = 'layer-color-lock';
+      if (layer.strokeColorLocked) colorLockLabel.classList.add('locked');
+      colorLockLabel.title = 'このレイヤーのストローク色を固定色にする';
+      const colorLockInput = document.createElement('input');
+      colorLockInput.type = 'checkbox';
+      colorLockInput.className = 'layer-lock-color';
+      colorLockInput.dataset.layerId = layer.id;
+      colorLockInput.checked = layer.strokeColorLocked;
+      colorLockInput.setAttribute('aria-label', `${layer.name} のストローク色を固定する`);
+      colorLockLabel.append(colorLockInput, document.createElement('span'));
+      colorLockLabel.lastElementChild.textContent = '固定';
+      nameRow.append(colorLockLabel);
+
+      const fixedColorInput = document.createElement('input');
+      fixedColorInput.type = 'color';
+      fixedColorInput.className = 'layer-fixed-color';
+      fixedColorInput.dataset.layerId = layer.id;
+      fixedColorInput.value = layer.fixedColor;
+      fixedColorInput.title = `${layer.name} の固定色`;
+      fixedColorInput.setAttribute('aria-label', `${layer.name} の固定色`);
+      nameRow.append(fixedColorInput);
+      info.append(nameRow);
 
       const opacityRow = document.createElement('div');
       opacityRow.className = 'layer-opacity-row';
@@ -307,7 +403,21 @@ export class StudioUI {
       opacityValue.className = 'opacity-value';
       opacityValue.textContent = `${Math.round(layer.opacity * 100)}%`;
 
-      opacityRow.append(opacitySlider, opacityValue);
+      const blendSelect = document.createElement('select');
+      blendSelect.className = 'layer-blend';
+      blendSelect.dataset.layerId = layer.id;
+      blendSelect.title = 'レイヤーの合成モード';
+      blendSelect.setAttribute('aria-label', `${layer.name} の合成モード`);
+
+      for (const mode of LAYER_BLEND_MODES) {
+        const option = document.createElement('option');
+        option.value = mode.value;
+        option.textContent = mode.label;
+        blendSelect.append(option);
+      }
+      blendSelect.value = layer.blendMode;
+
+      opacityRow.append(opacitySlider, opacityValue, blendSelect);
       info.append(opacityRow);
       row.append(info);
 
@@ -410,15 +520,15 @@ export class StudioUI {
     });
 
     // Tools
-    e.toolBrush.addEventListener('click', () => {
-      this.currentTool = 'brush';
-      this.refreshTools();
-    });
-
-    e.toolEraser.addEventListener('click', () => {
-      this.currentTool = 'eraser';
-      this.refreshTools();
-    });
+    const toolButtons = [
+      [e.toolBrush, 'brush'],
+      [e.toolEraser, 'eraser'],
+      [e.toolLasso, 'lasso'],
+      [e.toolColorSelect, 'color-select'],
+    ];
+    for (const [button, tool] of toolButtons) {
+      button.addEventListener('click', () => this.setTool(tool));
+    }
 
     e.brushSizeInput.addEventListener('input', () => {
       const numeric = Number(e.brushSizeInput.value);
@@ -434,6 +544,13 @@ export class StudioUI {
         this.refreshTools();
       });
     }
+
+    e.colorBoundaryInput.addEventListener('input', () => {
+      this.colorBoundary = clampColorBoundary(e.colorBoundaryInput.value);
+      this.refreshTools();
+    });
+
+    e.clearSelectionBtn.addEventListener('click', () => this._clearSelection());
 
     // Layers
     e.addLayerBtn.addEventListener('click', () => this._addLayer());
@@ -518,6 +635,7 @@ export class StudioUI {
     this.renderer.requestComposite();
     this.refreshHistory();
     this.refreshLayers();
+    this.refreshTools();
   }
 
   _selectLayer(id) {
@@ -533,6 +651,7 @@ export class StudioUI {
     const active = this.layerManager.getActiveLayer();
     this.elements.activeLayerPill.textContent = active?.name ?? '—';
     this.renderer.requestComposite();
+    this.refreshTools();
   }
 
   _handleLayerClick(event) {
@@ -571,50 +690,138 @@ export class StudioUI {
   }
 
   _handleLayerFocus(event) {
-    if (!event.target.matches('input')) return;
+    if (!event.target.matches('input, select')) return;
 
     const row = event.target.closest('.layer-row');
     if (!row) return;
 
     const id = row.dataset.layerId;
     this._selectLayer(id);
+    const layer = this.layerManager.getLayer(id);
+    if (!layer) return;
 
     if (event.target.matches('.layer-opacity')) {
-      const layer = this.layerManager.getLayer(id);
-      if (layer) this._opacityBefore.set(id, layer.opacity);
+      this._opacityBefore.set(id, layer.opacity);
+    }
+    if (event.target.matches('.layer-fixed-color')) {
+      this._fixedColorBefore.set(id, layer.fixedColor);
     }
   }
 
   _handleLayerPointerDown(event) {
     const slider = event.target.closest('.layer-opacity');
-    if (!slider) return;
+    if (slider) {
+      const id = slider.dataset.layerId;
+      const layer = this.layerManager.getLayer(id);
+      if (layer) this._opacityBefore.set(id, layer.opacity);
+    }
 
-    const id = slider.dataset.layerId;
-    const layer = this.layerManager.getLayer(id);
-    if (layer) this._opacityBefore.set(id, layer.opacity);
+    const colorInput = event.target.closest('.layer-fixed-color');
+    if (colorInput) {
+      const id = colorInput.dataset.layerId;
+      const layer = this.layerManager.getLayer(id);
+      if (layer) this._fixedColorBefore.set(id, layer.fixedColor);
+    }
   }
 
   _handleLayerInput(event) {
     const slider = event.target.closest('.layer-opacity');
-    if (!slider) return;
+    if (slider) {
+      const id = slider.dataset.layerId;
+      const layer = this.layerManager.getLayer(id);
+      if (!layer) return;
 
-    const id = slider.dataset.layerId;
-    const layer = this.layerManager.getLayer(id);
-    if (!layer) return;
+      const opacity = clampOpacityPercent(Number(slider.value));
+      this.layerManager.setOpacity(id, opacity);
 
-    const opacity = clampOpacityPercent(Number(slider.value));
-    this.layerManager.setOpacity(id, opacity);
+      const valueLabel = slider.closest('.layer-row')?.querySelector('.opacity-value');
+      if (valueLabel) valueLabel.textContent = `${Math.round(opacity * 100)}%`;
 
-    const valueLabel = slider.closest('.layer-row')?.querySelector('.opacity-value');
-    if (valueLabel) valueLabel.textContent = `${Math.round(opacity * 100)}%`;
+      this.renderer.requestComposite();
+      return;
+    }
 
-    this.renderer.requestComposite();
+    const colorInput = event.target.closest('.layer-fixed-color');
+    if (colorInput) {
+      const id = colorInput.dataset.layerId;
+      const layer = this.layerManager.getLayer(id);
+      if (!layer) return;
+
+      const next = normalizeHexColor(colorInput.value, layer.fixedColor);
+      if (next === layer.fixedColor) return;
+
+      if (!this._fixedColorBefore.has(id)) {
+        this._fixedColorBefore.set(id, layer.fixedColor);
+      }
+      this.layerManager.setFixedColor(id, next);
+      if (id === this.layerManager.activeLayerId) this.refreshStrokeRule();
+    }
   }
 
   _handleLayerChange(event) {
     const nameInput = event.target.closest('.layer-name');
     if (nameInput) {
       this._commitLayerName(nameInput);
+      return;
+    }
+
+    const lockCheckbox = event.target.closest('.layer-lock-color');
+    if (lockCheckbox) {
+      const id = lockCheckbox.dataset.layerId;
+      const layer = this.layerManager.getLayer(id);
+      if (!layer) return;
+
+      this._selectLayer(id);
+      const nextLocked = Boolean(lockCheckbox.checked);
+      if (nextLocked === layer.strokeColorLocked) return;
+
+      lockCheckbox.closest('.layer-color-lock')?.classList.toggle('locked', nextLocked);
+      this._applyCommand({
+        label: nextLocked
+          ? `ストローク色を固定: ${layer.name}`
+          : `ストローク色の固定を解除: ${layer.name}`,
+        redo: () => this.layerManager.setStrokeColorLocked(id, nextLocked),
+        undo: () => this.layerManager.setStrokeColorLocked(id, !nextLocked),
+      });
+      return;
+    }
+
+    const blendSelect = event.target.closest('.layer-blend');
+    if (blendSelect) {
+      const id = blendSelect.dataset.layerId;
+      const layer = this.layerManager.getLayer(id);
+      if (!layer) return;
+
+      this._selectLayer(id);
+      const previousMode = layer.blendMode;
+      const nextMode = blendSelect.value;
+      if (nextMode === previousMode) return;
+
+      this._applyCommand({
+        label: `合成モードを変更: ${layer.name} → ${LAYER_BLEND_MODES.find((mode) => mode.value === nextMode)?.label ?? nextMode}`,
+        redo: () => this.layerManager.setBlendMode(id, nextMode),
+        undo: () => this.layerManager.setBlendMode(id, previousMode),
+      });
+      return;
+    }
+
+    const colorInput = event.target.closest('.layer-fixed-color');
+    if (colorInput) {
+      const id = colorInput.dataset.layerId;
+      const layer = this.layerManager.getLayer(id);
+      if (!layer) return;
+
+      const before = this._fixedColorBefore.get(id) ?? layer.fixedColor;
+      this._fixedColorBefore.delete(id);
+      const after = normalizeHexColor(colorInput.value, layer.fixedColor);
+      if (before === after) return;
+
+      this.layerManager.setFixedColor(id, after);
+      this._applyCommand({
+        label: `固定色を変更: ${layer.name}`,
+        redo: () => this.layerManager.setFixedColor(id, after),
+        undo: () => this.layerManager.setFixedColor(id, before),
+      });
       return;
     }
 
@@ -704,6 +911,18 @@ export class StudioUI {
           this.layerManager.selectLayer(activeBefore);
         }
       },
+    });
+  }
+
+  _clearSelection() {
+    const layer = this.layerManager.getActiveLayer();
+    if (!layer || !layer.selection) return;
+
+    const previous = layer.selection;
+    this._applyCommand({
+      label: `範囲選択を解除: ${layer.name}`,
+      redo: () => this.layerManager.setSelection(layer.id, null),
+      undo: () => this.layerManager.setSelection(layer.id, previous),
     });
   }
 

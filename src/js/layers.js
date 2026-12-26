@@ -3,11 +3,28 @@
  * pixel size and is composited onto the visible canvas by the renderer.
  */
 
-import { DEFAULT_BACKGROUND_COLOR, DEFAULT_LAYER_NAME } from './config.js';
+import {
+  DEFAULT_BACKGROUND_COLOR,
+  DEFAULT_LAYER_FIXED_COLOR,
+  DEFAULT_LAYER_NAME,
+  normalizeHexColor,
+} from './config.js';
 
 export class Layer {
   /**
-   * @param {{id: string, name: string, width: number, height: number, opacity?: number, visible?: boolean, fill?: string | null}} options
+   * @param {{
+   *   id: string,
+   *   name: string,
+   *   width: number,
+   *   height: number,
+   *   opacity?: number,
+   *   visible?: boolean,
+   *   fill?: string | null,
+   *   blendMode?: string,
+   *   strokeColorLocked?: boolean,
+   *   fixedColor?: string,
+   *   selection?: object | null
+   * }} options
    */
   constructor(options) {
     this.id = options.id;
@@ -16,6 +33,10 @@ export class Layer {
     this.height = options.height;
     this.opacity = clampOpacity(options.opacity ?? 1);
     this.visible = options.visible !== false;
+    this.blendMode = normalizeBlendMode(options.blendMode);
+    this.strokeColorLocked = Boolean(options.strokeColorLocked);
+    this.fixedColor = normalizeHexColor(options.fixedColor, DEFAULT_LAYER_FIXED_COLOR);
+    this.selection = options.selection ?? null;
 
     this.canvas = document.createElement('canvas');
     this.canvas.width = this.width;
@@ -199,6 +220,42 @@ export class LayerManager {
     return true;
   }
 
+  /** @param {string} id @param {string} blendMode */
+  setBlendMode(id, blendMode) {
+    const layer = this.getLayer(id);
+    if (!layer) return false;
+    layer.blendMode = normalizeBlendMode(blendMode);
+    return true;
+  }
+
+  /** @param {string} id @param {boolean} locked */
+  setStrokeColorLocked(id, locked) {
+    const layer = this.getLayer(id);
+    if (!layer) return false;
+    layer.strokeColorLocked = Boolean(locked);
+    return true;
+  }
+
+  /** @param {string} id @param {string} color */
+  setFixedColor(id, color) {
+    const layer = this.getLayer(id);
+    if (!layer) return false;
+    layer.fixedColor = normalizeHexColor(color, layer.fixedColor);
+    return true;
+  }
+
+  /**
+   * Assign the active range selection of a layer. Lasso polygons and color-range
+   * spans are immutable data objects, so UNDO/REDO commands can retain them.
+   * @param {string} id @param {object | null} selection
+   */
+  setSelection(id, selection) {
+    const layer = this.getLayer(id);
+    if (!layer) return false;
+    layer.selection = selection ?? null;
+    return true;
+  }
+
   /** @param {string} id */
   clearLayer(id) {
     const layer = this.getLayer(id);
@@ -240,4 +297,8 @@ function clampOpacity(value) {
   const numeric = Number(value);
   if (!Number.isFinite(numeric)) return 1;
   return Math.max(0, Math.min(1, numeric));
+}
+
+function normalizeBlendMode(value) {
+  return value === 'multiply' || value === 'subtract' ? value : 'normal';
 }
