@@ -23,6 +23,7 @@ export class StrokeEngine {
    *   renderer: import('./renderer.js').CanvasRenderer,
    *   history: import('./history.js').HistoryManager,
    *   getStyle: () => {color: string, width: number, tool: 'brush' | 'eraser'},
+   *   mapPointer?: (event: PointerEvent) => {x: number, y: number},
    *   onCommit?: (info: {stroke: Stroke, layerId: string}) => void
    * }} options
    */
@@ -33,6 +34,7 @@ export class StrokeEngine {
     this.renderer = options.renderer;
     this.history = options.history;
     this.getStyle = options.getStyle;
+    this.mapPointer = options.mapPointer ?? null;
     this.onCommit = options.onCommit ?? null;
 
     this.previewCtx = this.previewCanvas.getContext('2d');
@@ -357,6 +359,8 @@ export class StrokeEngine {
   }
 
   _toPoint(event) {
+    if (this.mapPointer) return this.mapPointer(event);
+
     const rect = this.canvas.getBoundingClientRect();
     const width = Math.max(1, rect.width);
     const height = Math.max(1, rect.height);

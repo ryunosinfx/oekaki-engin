@@ -938,6 +938,63 @@ input[type="color"]:focus-visible {
   color: #ffd1c5;
 }
 
+.rotation-controls {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.rotation-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.rotation-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.rotation-angle {
+  width: 58px;
+  padding: 5px 7px;
+  border: 1px solid #2c3648;
+  border-radius: 8px;
+  background: var(--field);
+  color: var(--text);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.rotation-angle:focus-visible {
+  outline: 2px solid rgba(255, 122, 89, 0.45);
+  outline-offset: 1px;
+  border-color: #44536d;
+}
+
+.rotation-output {
+  min-width: 32px;
+  text-align: right;
+  color: var(--dim);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rotation-row .btn {
+  flex: none;
+}
+
+.rotation-controls .selection-help {
+  margin: 0;
+}
+
 /* ---------- Layers ---------- */
 
 .layer-head-actions {
@@ -1198,6 +1255,15 @@ input[type="color"]:focus-visible {
   font-size: 10.5px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+}
+
+.transparency-value {
+  min-width: 44px;
+  text-align: right;
+  font-size: 10.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .layer-blend {

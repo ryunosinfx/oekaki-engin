@@ -207,6 +207,21 @@
                   <span class="selection-status" id="selection-status">選択範囲なし</span>
                   <button class="btn btn-secondary btn-small" id="clear-selection-btn" type="button" disabled>選択を解除</button>
                 </div>
+                <div class="rotation-controls" aria-label="回転">
+                  <div class="rotation-row">
+                    <label class="rotation-label" for="selection-rotation">選択画像の回転</label>
+                    <input class="rotation-angle" id="selection-rotation" type="number" min="-180" max="180" step="1" value="90" inputmode="numeric" aria-label="選択画像の回転角度（-180〜180度）">
+                    <output class="rotation-output" id="selection-rotation-output" for="selection-rotation">90°</output>
+                    <button class="btn btn-secondary btn-small" id="rotate-selection-btn" type="button" disabled>回転</button>
+                  </div>
+                  <div class="rotation-row">
+                    <label class="rotation-label" for="editing-rotation">編集領域の一時回転</label>
+                    <input class="rotation-angle" id="editing-rotation" type="number" min="-180" max="180" step="1" value="0" inputmode="numeric" aria-label="編集領域の一時回転角度（-180〜180度）">
+                    <output class="rotation-output" id="editing-rotation-output" for="editing-rotation">0°</output>
+                    <button class="btn btn-secondary btn-small" id="reset-editing-rotation-btn" type="button" disabled>解除</button>
+                  </div>
+                  <p class="selection-help">選択画像の回転は選択範囲内の画素だけを回転します。編集領域の一時回転は表示と入力座標だけを回転し、PNGには影響しません。</p>
+                </div>
               </div>
             </div>
             <span class="window-resize-handle" role="img" aria-label="右下をドラッグしてサイズを変更" title="ドラッグしてサイズを変更">

@@ -66,6 +66,14 @@ export class Layer {
     this.ctx.clearRect(0, 0, this.width, this.height);
     this.ctx.restore();
   }
+
+  /**
+   * Display transparency complement of opacity: 0 is fully opaque and 1 is
+   * fully transparent. The stored/composited property remains opacity.
+   */
+  get transparency() {
+    return 1 - this.opacity;
+  }
 }
 
 export class LayerManager {
@@ -319,8 +327,8 @@ export class LayerManager {
 
   /**
    * Draw a fit-to-square thumbnail of a layer into the supplied canvas.
-   * Transparency remains visible because the thumbnail canvas itself is
-   * transparent and its CSS background is a checkerboard.
+   * The layer's opacity is applied (so its transparency is visible), while
+   * transparent pixels show the thumbnail's CSS checkerboard underneath.
    * @param {Layer} layer
    * @param {HTMLCanvasElement} thumbnailCanvas
    */
@@ -336,6 +344,8 @@ export class LayerManager {
     const drawWidth = layer.width * scale;
     const drawHeight = layer.height * scale;
 
+    ctx.save();
+    ctx.globalAlpha = layer.opacity;
     ctx.drawImage(
       layer.canvas,
       (width - drawWidth) / 2,
@@ -343,6 +353,7 @@ export class LayerManager {
       drawWidth,
       drawHeight,
     );
+    ctx.restore();
   }
 }
 

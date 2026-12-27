@@ -21,6 +21,14 @@ import {
   clampColorBoundary,
   selectionSummary,
 } from './selection.js';
+import {
+  clampSelectionRotation,
+  captureSelectionRotationPatch,
+  rotateSelectionContent,
+} from './selection-rotate.js';
+import {
+  clampEditingRotation,
+} from './view-rotation.js';
 
 const EYE_VISIBLE_SVG = `
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -71,6 +79,8 @@ export class StudioUI {
     this.currentTool = 'brush';
     this.brushSize = DEFAULT_BRUSH_SIZE;
     this.colorBoundary = DEFAULT_COLOR_BOUNDARY;
+    this.selectionRotationAngle = 90;
+    this.editingRotation = 0;
 
     this._pendingCanvas = null;
     this._opacityBefore = new Map();
@@ -105,6 +115,12 @@ export class StudioUI {
       colorBoundaryOutput: byId(this.root, 'color-boundary-output'),
       selectionStatus: byId(this.root, 'selection-status'),
       clearSelectionBtn: byId(this.root, 'clear-selection-btn'),
+      selectionRotationInput: byId(this.root, 'selection-rotation'),
+      selectionRotationOutput: byId(this.root, 'selection-rotation-output'),
+      rotateSelectionBtn: byId(this.root, 'rotate-selection-btn'),
+      editingRotationInput: byId(this.root, 'editing-rotation'),
+      editingRotationOutput: byId(this.root, 'editing-rotation-output'),
+      resetEditingRotationBtn: byId(this.root, 'reset-editing-rotation-btn'),
       layerCount: byId(this.root, 'layer-count'),
       addLayerBtn: byId(this.root, 'add-layer-btn'),
       clearLayerBtn: byId(this.root, 'clear-layer-btn'),
@@ -165,6 +181,59 @@ export class StudioUI {
   setColorBoundary(value) {
     this.colorBoundary = clampColorBoundary(value);
     this.refreshTools();
+  }
+
+  /** Apply a temporary editing-view rotation angle (non-destructive). */
+  setEditingRotation(value) {
+    this.editingRotation = clampEditingRotation(value);
+    this.callbacks.setEditingRotation?.(this.editingRotation);
+    this.refreshRotationControls();
+  }
+
+  /** Return the editing view to the native orientation. */
+  resetEditingRotation() {
+    this.setEditingRotation(0);
+  }
+
+  /**
+   * Rotate only the pixels inside the active selection by an angle in
+   * [-180, 180]. The selection boundary stays fixed and the operation is
+   * recorded as one UNDO/REDO command.
+   * @param {number} rawAngle
+   * @returns {boolean}
+   */
+  rotateSelection(rawAngle) {
+    const angle = clampSelectionRotation(rawAngle);
+    this.selectionRotationAngle = angle;
+    this.refreshRotationControls();
+
+    const layer = this.layerManager.getActiveLayer();
+    const selection = layer?.selection ?? null;
+    if (!layer || !selection) {
+      this.showToast('選択範囲を作成してから画像を回転してください。', { error: true });
+      return false;
+    }
+    if (angle === 0) {
+      this.showToast('回転角度は0以外を指定してください。', { error: true });
+      return false;
+    }
+
+    const captured = captureSelectionRotationPatch(layer, selection);
+    if (!captured) {
+      this.showToast('選択範囲の画素を取得できませんでした。', { error: true });
+      return false;
+    }
+
+    this._applyCommand({
+      label: `選択範囲の画像を回転: ${layer.name} (${angle}°)`,
+      redo: () => rotateSelectionContent(layer, selection, angle, captured.bounds),
+      undo: () => {
+        layer.ctx.putImageData(captured.imageData, captured.x, captured.y);
+      },
+    });
+
+    this.showToast(`選択範囲の画像を ${angle}° 回転しました`);
+    return true;
   }
 
   /** Release timers owned by the UI; DOM nodes remain owned by the mount root. */
@@ -310,7 +379,21 @@ export class StudioUI {
       : '選択範囲なし';
     this.elements.selectionStatus.classList.toggle('active', Boolean(selection));
     this.elements.clearSelectionBtn.disabled = !selection;
+    this.refreshRotationControls();
     this.refreshStrokeRule();
+  }
+
+  refreshRotationControls() {
+    const e = this.elements;
+    const selection = this.layerManager.getActiveLayer()?.selection ?? null;
+
+    e.selectionRotationInput.value = String(this.selectionRotationAngle);
+    e.selectionRotationOutput.textContent = `${this.selectionRotationAngle}°`;
+    e.rotateSelectionBtn.disabled = !selection;
+
+    e.editingRotationInput.value = String(this.editingRotation);
+    e.editingRotationOutput.textContent = `${this.editingRotation}°`;
+    e.resetEditingRotationBtn.disabled = this.editingRotation === 0;
   }
 
   refreshStrokeRule() {
@@ -357,12 +440,15 @@ export class StudioUI {
       visibilityBtn.innerHTML = layer.visible ? EYE_VISIBLE_SVG : EYE_HIDDEN_SVG;
       row.append(visibilityBtn);
 
-      // Thumbnail
+      const opaquePercent = Math.round(layer.opacity * 100);
+      const transparentPercent = 100 - opaquePercent;
+
+      // Thumbnail: opacity is applied so transparency shows through the checkerboard.
       const thumbnail = document.createElement('canvas');
       thumbnail.className = 'layer-thumb';
       thumbnail.width = 46;
       thumbnail.height = 46;
-      thumbnail.title = `${layer.name} のプレビュー`;
+      thumbnail.title = `${layer.name} のプレビュー（不透明度 ${opaquePercent}% / 透明度 ${transparentPercent}%）`;
       thumbnail.setAttribute('aria-hidden', 'true');
       LayerManager.drawThumbnail(layer, thumbnail);
       row.append(thumbnail);
@@ -417,13 +503,23 @@ export class StudioUI {
       opacitySlider.min = 0;
       opacitySlider.max = 100;
       opacitySlider.step = 1;
-      opacitySlider.value = String(Math.round(layer.opacity * 100));
+      opacitySlider.value = String(opaquePercent);
       opacitySlider.dataset.layerId = layer.id;
-      opacitySlider.setAttribute('aria-label', `${layer.name} の不透明度`);
+      opacitySlider.title = `不透明度 ${opaquePercent}% / 透明度 ${transparentPercent}%`;
+      opacitySlider.setAttribute(
+        'aria-label',
+        `${layer.name} の不透明度（透明 ${transparentPercent}%）`,
+      );
 
       const opacityValue = document.createElement('span');
       opacityValue.className = 'opacity-value';
-      opacityValue.textContent = `${Math.round(layer.opacity * 100)}%`;
+      opacityValue.title = '不透明度';
+      opacityValue.textContent = `${opaquePercent}%`;
+
+      const transparencyValue = document.createElement('span');
+      transparencyValue.className = 'transparency-value';
+      transparencyValue.title = '透明度（100% − 不透明度）';
+      transparencyValue.textContent = `透明 ${transparentPercent}%`;
 
       const blendSelect = document.createElement('select');
       blendSelect.className = 'layer-blend';
@@ -439,7 +535,7 @@ export class StudioUI {
       }
       blendSelect.value = layer.blendMode;
 
-      opacityRow.append(opacitySlider, opacityValue, blendSelect);
+      opacityRow.append(opacitySlider, opacityValue, transparencyValue, blendSelect);
       info.append(opacityRow);
       row.append(info);
 
@@ -573,6 +669,26 @@ export class StudioUI {
     });
 
     e.clearSelectionBtn.addEventListener('click', () => this._clearSelection());
+
+    // Rotation controls
+    e.selectionRotationInput.addEventListener('input', () => {
+      const numeric = Number(e.selectionRotationInput.value);
+      if (!Number.isFinite(numeric)) return;
+      this.selectionRotationAngle = clampSelectionRotation(numeric);
+      this.refreshRotationControls();
+    });
+    e.rotateSelectionBtn.addEventListener('click', () => {
+      this.rotateSelection(e.selectionRotationInput.value);
+    });
+
+    e.editingRotationInput.addEventListener('input', () => {
+      const numeric = Number(e.editingRotationInput.value);
+      if (!Number.isFinite(numeric)) return;
+      this.setEditingRotation(numeric);
+    });
+    e.resetEditingRotationBtn.addEventListener('click', () => {
+      this.resetEditingRotation();
+    });
 
     // Layers
     e.addLayerBtn.addEventListener('click', () => this._addLayer());
@@ -756,8 +872,21 @@ export class StudioUI {
       const opacity = clampOpacityPercent(Number(slider.value));
       this.layerManager.setOpacity(id, opacity);
 
-      const valueLabel = slider.closest('.layer-row')?.querySelector('.opacity-value');
-      if (valueLabel) valueLabel.textContent = `${Math.round(opacity * 100)}%`;
+      const opaquePercent = Math.round(opacity * 100);
+      const transparentPercent = 100 - opaquePercent;
+      const row = slider.closest('.layer-row');
+      const valueLabel = row?.querySelector('.opacity-value');
+      const transparencyLabel = row?.querySelector('.transparency-value');
+      if (valueLabel) valueLabel.textContent = `${opaquePercent}%`;
+      if (transparencyLabel) transparencyLabel.textContent = `透明 ${transparentPercent}%`;
+      slider.title = `不透明度 ${opaquePercent}% / 透明度 ${transparentPercent}%`;
+
+      // Live thumbnail alpha as well as the composite reflect the opacity.
+      const thumbnail = row?.querySelector('.layer-thumb');
+      if (thumbnail) {
+        LayerManager.drawThumbnail(layer, thumbnail);
+        thumbnail.title = `${layer.name} のプレビュー（不透明度 ${opaquePercent}% / 透明度 ${transparentPercent}%）`;
+      }
 
       this.renderer.requestComposite();
       return;

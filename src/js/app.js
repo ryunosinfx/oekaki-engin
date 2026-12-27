@@ -18,6 +18,8 @@
  *   selection-engine.js lasso/color-range pointer tool
  *   exporter.js         PNG / RGBA output
  *   ui.js               DOM controls scoped to a mount root
+ *   selection-rotate.js selection-scoped image pixel rotation
+ *   view-rotation.js    temporary, non-destructive editing-view rotation
  *   floating-windows.js movable, resizable, magnetically snapping input windows
  */
 
@@ -31,6 +33,7 @@ import { StrokeEngine } from './stroke-engine.js';
 import { SelectionEngine } from './selection-engine.js';
 import { exportPng, exportPngBytes, exportRgbaBytes } from './exporter.js';
 import { StudioUI } from './ui.js';
+import { EditingViewRotation } from './view-rotation.js';
 import { FloatingWindowManager } from './floating-windows.js';
 
 /**
@@ -50,6 +53,7 @@ import { FloatingWindowManager } from './floating-windows.js';
  *   palette: ColorPalette,
  *   renderer: CanvasRenderer,
  *   ui: StudioUI,
+ *   viewRotation: EditingViewRotation | null,
  *   engine: StrokeEngine,
  *   selectionEngine: SelectionEngine,
  *   exportPNG: () => Promise<Uint8Array>,
@@ -96,6 +100,11 @@ export function mountStudio(options = {}) {
   });
 
   renderer.resize(config.imageSize.width, config.imageSize.height);
+
+  const stage = canvas.closest('.stage');
+  const viewRotation = stage
+    ? new EditingViewRotation({ canvas, stage, layerManager })
+    : null;
 
   /** @type {StudioUI | null} */
   let ui = null;
@@ -152,6 +161,8 @@ export function mountStudio(options = {}) {
 
     renderer.resize(size.width, size.height);
     renderer.requestComposite();
+    viewRotation?.reset();
+    ui?.setEditingRotation(0);
     ui?.refreshDocumentMeta();
     ui?.refreshLayers();
     ui?.refreshTools();
@@ -168,6 +179,7 @@ export function mountStudio(options = {}) {
       redo,
       exportPng: () => exportPng(layerManager),
       newCanvas: createDocument,
+      setEditingRotation: (angle) => viewRotation?.setAngle(angle),
     },
   });
 
@@ -187,6 +199,9 @@ export function mountStudio(options = {}) {
     renderer,
     history,
     getStyle: () => ui.getStyle(),
+    mapPointer: viewRotation
+      ? (event) => viewRotation.toDocumentPoint(event)
+      : undefined,
     onCommit: () => {
       ui?.refreshHistory();
       ui?.refreshLayers();
@@ -199,6 +214,9 @@ export function mountStudio(options = {}) {
     renderer,
     history,
     getTool: () => ui.getTool(),
+    mapPointer: viewRotation
+      ? (event) => viewRotation.toDocumentPoint(event)
+      : undefined,
     onMessage: (message, options) => ui?.showToast(message, options),
     onCommit: () => {
       ui?.refreshHistory();
@@ -283,6 +301,7 @@ export function mountStudio(options = {}) {
     keydownTarget.removeEventListener('keydown', keydownHandler);
     engine.cancelStroke();
     selectionEngine.cancelSelection();
+    viewRotation?.destroy();
     floatingWindows?.destroy();
     ui.destroy();
   }
@@ -294,6 +313,7 @@ export function mountStudio(options = {}) {
     palette,
     renderer,
     ui,
+    viewRotation,
     floatingWindows,
     engine,
     selectionEngine,

@@ -23,6 +23,7 @@ export class SelectionEngine {
    *   renderer: import('./renderer.js').CanvasRenderer,
    *   history: import('./history.js').HistoryManager,
    *   getTool: () => {tool: 'brush' | 'eraser' | 'lasso' | 'color-select', colorBoundary: number},
+   *   mapPointer?: (event: PointerEvent) => {x: number, y: number},
    *   onCommit?: (info: {selection: object, layerId: string}) => void,
    *   onMessage?: (message: string, options?: {error?: boolean}) => void
    * }} options
@@ -33,6 +34,7 @@ export class SelectionEngine {
     this.renderer = options.renderer;
     this.history = options.history;
     this.getTool = options.getTool;
+    this.mapPointer = options.mapPointer ?? null;
     this.onCommit = options.onCommit ?? null;
     this.onMessage = options.onMessage ?? null;
 
@@ -233,6 +235,8 @@ export class SelectionEngine {
   }
 
   _toPoint(event) {
+    if (this.mapPointer) return this.mapPointer(event);
+
     const rect = this.canvas.getBoundingClientRect();
     const width = Math.max(1, rect.width);
     const height = Math.max(1, rect.height);

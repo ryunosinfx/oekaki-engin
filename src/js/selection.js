@@ -187,6 +187,80 @@ export function selectionSummary(selection) {
   return '選択範囲';
 }
 
+
+/**
+ * Bounding rectangle and geometric center of a selection. The rectangle is a
+ * half-open pixel box suitable for ImageData patches; fractional lasso points
+ * are expanded to the enclosing pixels.
+ * @param {object | null} selection
+ * @param {number} width
+ * @param {number} height
+ * @returns {{x: number, y: number, width: number, height: number, centerX: number, centerY: number} | null}
+ */
+export function selectionBounds(selection, width, height) {
+  if (!selection) return null;
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  if (selection.kind === 'lasso') {
+    const points = selection.points;
+    if (!Array.isArray(points) || points.length === 0) return null;
+    for (const point of points) {
+      const x = Number(point?.x);
+      const y = Number(point?.y);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  } else if (selection.kind === 'color') {
+    const spans = selection.spans;
+    if (!Array.isArray(spans) || spans.length === 0) return null;
+    for (let index = 0; index < spans.length; index += 3) {
+      const y = Number(spans[index]);
+      const start = Number(spans[index + 1]);
+      const end = Number(spans[index + 2]);
+      if (!Number.isFinite(y) || !Number.isFinite(start) || !Number.isFinite(end)) continue;
+      if (start < minX) minX = start;
+      if (end > maxX) maxX = end;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  } else {
+    return null;
+  }
+
+  if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
+
+  const x = Math.max(0, Math.floor(minX));
+  const y = Math.max(0, Math.floor(minY));
+  const xEnd = Math.min(width, Math.ceil(maxX + 1e-9));
+  const yEnd = Math.min(height, Math.ceil(maxY + 1e-9));
+  const patchWidth = xEnd - x;
+  const patchHeight = yEnd - y;
+  if (patchWidth <= 0 || patchHeight <= 0) return null;
+
+  const centerX = selection.kind === 'lasso'
+    ? (minX + maxX) / 2
+    : (minX + maxX + 1) / 2;
+  const centerY = selection.kind === 'lasso'
+    ? (minY + maxY) / 2
+    : (minY + maxY + 1) / 2;
+
+  return {
+    x,
+    y,
+    width: patchWidth,
+    height: patchHeight,
+    centerX,
+    centerY,
+  };
+}
+
 /** Clamp a color boundary threshold to the supported range. */
 export function clampColorBoundary(value) {
   const numeric = Number(value);

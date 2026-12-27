@@ -488,6 +488,37 @@ try {
     await page.locator('.layer-row').first().locator('.opacity-value').textContent(),
     '50%',
   );
+  assert.equal(
+    await page.locator('.layer-row').first().locator('.transparency-value').textContent(),
+    '透明 50%',
+    'Transparency is displayed as the complement of opacity',
+  );
+
+  // The 50% top layer blends its blue stroke with the white background.
+  const halfOpacityPixel = await pixel(555, 500);
+  near(halfOpacityPixel[0], 157, 4, '50% opacity blue red channel');
+  near(halfOpacityPixel[1], 192, 4, '50% opacity blue green channel');
+  near(halfOpacityPixel[2], 250, 4, '50% opacity blue blue channel');
+  assert.equal(halfOpacityPixel[3], 255, 'The composite stays opaque over the background');
+
+  async function thumbnailMaxAlpha() {
+    return page.locator('.layer-row').first().locator('.layer-thumb').evaluate((element) => {
+      const context = element.getContext('2d');
+      if (!context) return 0;
+      const data = context.getImageData(0, 0, element.width, element.height).data;
+      let maximum = 0;
+      for (let offset = 3; offset < data.length; offset += 4) {
+        maximum = Math.max(maximum, data[offset]);
+      }
+      return maximum;
+    });
+  }
+
+  const halfAlphaThumbnail = await thumbnailMaxAlpha();
+  assert.ok(
+    halfAlphaThumbnail >= 120 && halfAlphaThumbnail <= 130,
+    `Thumbnail alpha reflects 50% opacity (got ${halfAlphaThumbnail})`,
+  );
 
   await page.locator('#undo-btn').click();
   await page.waitForTimeout(80);
@@ -495,12 +526,50 @@ try {
     await page.locator('.layer-row').first().locator('.opacity-value').textContent(),
     '100%',
   );
+  assert.equal(
+    await page.locator('.layer-row').first().locator('.transparency-value').textContent(),
+    '透明 0%',
+  );
+  assert.ok(
+    (await thumbnailMaxAlpha()) >= 250,
+    'The thumbnail is opaque again after undo',
+  );
 
   await page.locator('#redo-btn').click();
   await page.waitForTimeout(80);
   assert.equal(
     await page.locator('.layer-row').first().locator('.opacity-value').textContent(),
     '50%',
+  );
+  assert.equal(
+    await page.locator('.layer-row').first().locator('.transparency-value').textContent(),
+    '透明 50%',
+  );
+
+  // At 0% opacity the layer disappears from the composite and thumbnail.
+  await topOpacitySlider.focus();
+  await topOpacitySlider.evaluate((element) => {
+    element.value = '0';
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await page.waitForTimeout(80);
+  assert.equal(
+    await page.locator('.layer-row').first().locator('.transparency-value').textContent(),
+    '透明 100%',
+  );
+  assert.deepEqual(
+    await pixel(555, 500),
+    [255, 255, 255, 255],
+    'A fully transparent layer is not composited',
+  );
+  assert.equal(await thumbnailMaxAlpha(), 0, 'A fully transparent layer has a transparent thumbnail');
+
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(80);
+  assert.equal(
+    await page.locator('.layer-row').first().locator('.transparency-value').textContent(),
+    '透明 50%',
   );
 
   /* ---------- Rename layer ---------- */
@@ -949,6 +1018,317 @@ try {
 
   await page.locator('#clear-selection-btn').click();
   await page.waitForTimeout(100);
+
+  /* ---------- Selection-scoped image rotation (lasso) ---------- */
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(120);
+
+  await page.locator('#tool-lasso').click();
+  await lasso([
+    { x: 300, y: 300 },
+    { x: 300, y: 700 },
+    { x: 700, y: 700 },
+    { x: 700, y: 300 },
+  ]);
+  assert.equal(
+    await page.locator('#rotate-selection-btn').isDisabled(),
+    false,
+    'Rotation is available when a selection exists',
+  );
+
+  await page.getByRole('button', { name: 'レッド' }).click();
+  await setBrush(48);
+  await drawDot({ x: 400, y: 400 }, 180);
+  await page.getByRole('button', { name: 'ブルー' }).click();
+  await setBrush(48);
+  await drawDot({ x: 600, y: 600 }, 180);
+
+  await page.locator('#selection-rotation').evaluate((element) => {
+    element.value = '180';
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  assert.equal(await page.locator('#selection-rotation-output').textContent(), '180°');
+
+  await page.locator('#rotate-selection-btn').click();
+  await page.waitForTimeout(180);
+  assert.match(
+    await page.locator('#history-label').textContent(),
+    /選択範囲の画像を回転/,
+    'Selection pixel rotation is a history command',
+  );
+
+  await page.locator('#clear-selection-btn').click();
+  await page.waitForTimeout(140);
+  assert.equal(
+    await page.locator('#rotate-selection-btn').isDisabled(),
+    true,
+    'Rotation is disabled without a selection',
+  );
+
+  const movedLeftDot = await pixel(400, 400);
+  assert.ok(
+    movedLeftDot[2] > 180 && movedLeftDot[0] < 130,
+    '180° rotation moves the blue dot to the left position',
+  );
+  const movedRightDot = await pixel(600, 600);
+  assert.ok(
+    movedRightDot[0] > 180 && movedRightDot[1] < 130,
+    '180° rotation moves the red dot to the right position',
+  );
+  assert.deepEqual(
+    await pixel(100, 100),
+    [255, 255, 255, 255],
+    'Selection rotation leaves pixels outside the selection unchanged',
+  );
+
+  // Undo clear -> undo rotation -> clear again, then verify the original dots.
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(100);
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(120);
+  await page.locator('#clear-selection-btn').click();
+  await page.waitForTimeout(140);
+
+  const restoredLeftDot = await pixel(400, 400);
+  assert.ok(
+    restoredLeftDot[0] > 180 && restoredLeftDot[1] < 130,
+    'Undo restores the red dot at the left position',
+  );
+  const restoredRightDot = await pixel(600, 600);
+  assert.ok(
+    restoredRightDot[2] > 180 && restoredRightDot[0] < 130,
+    'Undo restores the blue dot at the right position',
+  );
+
+  /* ---------- Selection rotation clips pixels to the selection ---------- */
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(120);
+
+  await page.locator('#tool-lasso').click();
+  await lasso([
+    { x: 300, y: 300 },
+    { x: 300, y: 700 },
+    { x: 700, y: 700 },
+    { x: 700, y: 300 },
+  ]);
+  await page.getByRole('button', { name: 'レッド' }).click();
+  await setBrush(48);
+  await drawDot({ x: 320, y: 320 }, 180);
+
+  await page.locator('#selection-rotation').evaluate((element) => {
+    element.value = '45';
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  assert.equal(await page.locator('#selection-rotation-output').textContent(), '45°');
+  await page.locator('#rotate-selection-btn').click();
+  await page.waitForTimeout(180);
+  await page.locator('#clear-selection-btn').click();
+  await page.waitForTimeout(140);
+
+  assert.deepEqual(
+    await pixel(500, 246),
+    [255, 255, 255, 255],
+    'Rotated pixels landing outside the selection are discarded',
+  );
+  assert.equal(
+    (await pixel(320, 320))[3],
+    0,
+    'Pixels vacated by the rotation become transparent inside the selection',
+  );
+
+  /* ---------- Selection rotation REDO ---------- */
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(120);
+
+  await page.locator('#tool-lasso').click();
+  await lasso([
+    { x: 300, y: 300 },
+    { x: 300, y: 700 },
+    { x: 700, y: 700 },
+    { x: 700, y: 300 },
+  ]);
+  await page.getByRole('button', { name: 'レッド' }).click();
+  await setBrush(48);
+  await drawDot({ x: 400, y: 400 }, 180);
+
+  await page.locator('#selection-rotation').evaluate((element) => {
+    element.value = '180';
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await page.locator('#rotate-selection-btn').click();
+  await page.waitForTimeout(160);
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(100);
+  await page.locator('#redo-btn').click();
+  await page.waitForTimeout(160);
+  assert.match(
+    await page.locator('#history-label').textContent(),
+    /選択範囲の画像を回転/,
+    'REDO reapplies the selection rotation command',
+  );
+  await page.locator('#clear-selection-btn').click();
+  await page.waitForTimeout(140);
+
+  const redoDot = await pixel(600, 600);
+  assert.ok(
+    redoDot[0] > 180 && redoDot[1] < 130,
+    'REDO paints the rotated red dot at the destination position',
+  );
+  assert.deepEqual(
+    await pixel(400, 400),
+    [255, 255, 255, 255],
+    'REDO clears the original position inside the rotated selection',
+  );
+
+  /* ---------- Selection-scoped image rotation (color range) ---------- */
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(120);
+
+  await page.getByRole('button', { name: 'レッド' }).click();
+  await setBrush(128);
+  await drawDot({ x: 300, y: 300 }, 220);
+  await setRange('#color-boundary', 255);
+  await page.locator('#tool-color-select').click();
+  await clickCanvas({ x: 300, y: 300 }, 300);
+  assert.match(await page.locator('#selection-status').textContent(), /色範囲/);
+  assert.equal(await page.locator('#rotate-selection-btn').isDisabled(), false);
+
+  await page.locator('#selection-rotation').evaluate((element) => {
+    element.value = '180';
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await page.locator('#rotate-selection-btn').click();
+  await page.waitForTimeout(220);
+  assert.match(
+    await page.locator('#history-label').textContent(),
+    /選択範囲の画像を回転/,
+    'Color-range pixel rotation is a history command',
+  );
+
+  await page.locator('#clear-selection-btn').click();
+  await page.waitForTimeout(140);
+  const rotatedColorBlob = await pixel(724, 724);
+  assert.ok(
+    rotatedColorBlob[0] > 180 && rotatedColorBlob[1] < 130,
+    'Color-range rotation moves the selected blob across the canvas',
+  );
+  assert.deepEqual(
+    await pixel(300, 300),
+    [255, 255, 255, 255],
+    'The original color-range position is vacated',
+  );
+
+  /* ---------- Temporary editing-area rotation ---------- */
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(120);
+
+  await page.getByRole('button', { name: 'レッド' }).click();
+  await setBrush(32);
+  await page.locator('#editing-rotation').evaluate((element) => {
+    element.value = '90';
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await page.waitForTimeout(80);
+
+  assert.equal(await page.locator('#editing-rotation-output').textContent(), '90°');
+  assert.equal(
+    await page.locator('#reset-editing-rotation-btn').isDisabled(),
+    false,
+    'Reset is enabled for a non-zero view rotation',
+  );
+  const transform90 = await page.locator('#canvas').evaluate((element) => element.style.transform);
+  assert.match(transform90, /rotate\(90deg\)/, 'Canvas view is rotated');
+  assert.match(transform90, /scale\(/, 'The rotated view is fitted into the stage');
+
+  // Drag a vertical line through the visual center. With a 90° view rotation
+  // it must land on the native horizontal axis, not on the native vertical axis.
+  const rotatedBox = await page.locator('#canvas').boundingBox();
+  assert.ok(rotatedBox && rotatedBox.width > 0 && rotatedBox.height > 0);
+  const viewCenterX = rotatedBox.x + rotatedBox.width / 2;
+  const viewCenterY = rotatedBox.y + rotatedBox.height / 2;
+  await page.mouse.move(viewCenterX, viewCenterY - 80);
+  await page.mouse.down();
+  for (let step = 1; step <= 10; step += 1) {
+    await page.mouse.move(
+      viewCenterX,
+      viewCenterY - 80 + (160 * step) / 10,
+    );
+  }
+  await page.mouse.up();
+  await page.waitForTimeout(160);
+
+  const rotatedStrokePixel = await pixel(450, 512);
+  assert.ok(
+    rotatedStrokePixel[0] > 180 && rotatedStrokePixel[1] < 130,
+    'The rotated pointer mapping paints on the native horizontal axis',
+  );
+  assert.deepEqual(
+    await pixel(512, 450),
+    [255, 255, 255, 255],
+    'The stroke does not appear on the native vertical axis',
+  );
+
+  await page.locator('#reset-editing-rotation-btn').click();
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator('#editing-rotation-output').textContent(), '0°');
+  assert.equal(await page.locator('#reset-editing-rotation-btn').isDisabled(), true);
+  assert.equal(
+    await page.locator('#canvas').evaluate((element) => element.style.transform),
+    '',
+    'Reset removes the temporary CSS rotation',
+  );
+  assert.ok(
+    (await pixel(450, 512))[0] > 180,
+    'Resetting the view leaves the drawn pixels untouched',
+  );
+
+  // A non-right-angle view rotation still fits by scaling, and a new document
+  // clears the temporary orientation.
+  await page.locator('#editing-rotation').evaluate((element) => {
+    element.value = '45';
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await page.waitForTimeout(80);
+  const transform45 = await page.locator('#canvas').evaluate((element) => element.style.transform);
+  assert.match(transform45, /rotate\(45deg\) scale\(/);
+
+  // A vertical visual drag at 45° maps to the native diagonal axis.
+  const scaledBox = await page.locator('#canvas').boundingBox();
+  assert.ok(scaledBox && scaledBox.width > 0 && scaledBox.height > 0);
+  const scaledCenterX = scaledBox.x + scaledBox.width / 2;
+  const scaledCenterY = scaledBox.y + scaledBox.height / 2;
+  await page.mouse.move(scaledCenterX, scaledCenterY - 80);
+  await page.mouse.down();
+  for (let step = 1; step <= 10; step += 1) {
+    await page.mouse.move(
+      scaledCenterX,
+      scaledCenterY - 80 + (160 * step) / 10,
+    );
+  }
+  await page.mouse.up();
+  await page.waitForTimeout(160);
+
+  assert.ok(
+    (await pixel(450, 450))[0] > 180,
+    'At 45° the visual vertical drag lands on the native diagonal',
+  );
+  assert.deepEqual(
+    await pixel(512, 450),
+    [255, 255, 255, 255],
+    'At 45° the visual vertical drag does not land on a native vertical line',
+  );
+
+  await page.locator('#new-canvas-btn').click();
+  await page.waitForTimeout(80);
+  await page.locator('#dialog-confirm').click();
+  await page.waitForTimeout(160);
+  assert.equal(await page.locator('#editing-rotation-output').textContent(), '0°');
+  assert.equal(await page.locator('#reset-editing-rotation-btn').isDisabled(), true);
+  assert.equal(
+    await page.locator('#canvas').evaluate((element) => element.style.transform),
+    '',
+    'A new document removes the temporary editing rotation',
+  );
 
   /* ---------- Responsive layout ---------- */
   await page.setViewportSize({ width: 700, height: 900 });
