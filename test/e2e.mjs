@@ -265,6 +265,64 @@ try {
     await page.waitForTimeout(60);
   }
 
+  async function drawEmbedStroke(startLogical, endLogical, steps = 20) {
+    const box = await page.locator('#embed-host #canvas').boundingBox();
+    assert.ok(box && box.width > 0 && box.height > 0, 'Embedded canvas must be visible');
+
+    const canvas = await page.locator('#embed-host #canvas').evaluate((element) => ({
+      width: element.width,
+      height: element.height,
+    }));
+
+    const start = {
+      x: box.x + (startLogical.x / canvas.width) * box.width,
+      y: box.y + (startLogical.y / canvas.height) * box.height,
+    };
+    const end = {
+      x: box.x + (endLogical.x / canvas.width) * box.width,
+      y: box.y + (endLogical.y / canvas.height) * box.height,
+    };
+
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    for (let index = 1; index <= steps; index += 1) {
+      const t = index / steps;
+      await page.mouse.move(
+        start.x + (end.x - start.x) * t,
+        start.y + (end.y - start.y) * t,
+      );
+    }
+    await page.mouse.up();
+    await page.waitForTimeout(160);
+  }
+
+  async function floatingGeometry(id) {
+    return page.locator(`#${id}`).evaluate((element) => ({
+      left: Number.parseFloat(element.style.left),
+      top: Number.parseFloat(element.style.top),
+      width: Number.parseFloat(element.style.width),
+      height: Number.parseFloat(element.style.height),
+    }));
+  }
+
+  async function dragWindowPart(id, partSelector, dx, dy) {
+    const part = page.locator(`#${id} ${partSelector}`);
+    const box = await part.boundingBox();
+    assert.ok(box && box.width > 0 && box.height > 0, `${id} ${partSelector} must be visible`);
+
+    const startX = box.x + box.width / 2;
+    const startY = box.y + box.height / 2;
+    const steps = Math.max(4, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / 40));
+
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    for (let index = 1; index <= steps; index += 1) {
+      await page.mouse.move(startX + dx * (index / steps), startY + dy * (index / steps));
+    }
+    await page.mouse.up();
+    await page.waitForTimeout(60);
+  }
+
   function near(actual, expected, tolerance = 2, message = 'pixel') {
     assert.ok(
       Math.abs(actual - expected) <= tolerance,
@@ -542,7 +600,7 @@ try {
   assert.equal(newDoc.history, '履歴なし');
   assert.equal(await nonWhiteCount(), 0, 'New canvas starts white');
 
-  await drawStroke({ x: 100, y: 100 }, { x: 1000, y: 650 }, 32);
+  await drawStroke({ x: 350, y: 200 }, { x: 750, y: 550 }, 32);
   assert.ok(await nonWhiteCount() > 1000, 'Drawing works on the resized canvas');
   assert.match(
     await page.locator('#history-label').textContent(),
@@ -908,6 +966,412 @@ try {
     mobileInfo.canvasWidth > 0 && mobileInfo.canvasHeight > 0,
     'Canvas visible on mobile',
   );
+
+  /* ---------- Embeddable package API ---------- */
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  await page.waitForTimeout(120);
+
+  const embedInfo = await page.evaluate(async () => {
+    const { createCanvasStudio } = await import('./js/widget-api.js');
+    window.__createCanvasStudio = createCanvasStudio;
+
+    const host = document.createElement('div');
+    host.id = 'embed-host';
+    host.style.position = 'fixed';
+    host.style.left = '280px';
+    host.style.top = '48px';
+    host.style.zIndex = '20';
+    document.body.appendChild(host);
+
+    const studio = createCanvasStudio({
+      container: host,
+      imageSize: { width: 480, height: 360 },
+      widgetSize: { width: 800, height: 680 },
+      profile: {
+        layers: [
+          { name: '黄の背景', blendMode: 'normal', fill: '#facc15' },
+          {
+            name: '赤の乗算',
+            blendMode: 'multiply',
+            strokeColorLocked: true,
+            fixedColor: '#ef4444',
+          },
+          {
+            name: '青の減算',
+            blendMode: 'subtract',
+            strokeColorLocked: false,
+            fixedColor: '#111827',
+            opacity: 0.8,
+            visible: true,
+          },
+        ],
+        activeLayer: '赤の乗算',
+        palette: ['#111827', '#ef4444', '#3b82f6'],
+        color: '#3b82f6',
+        brushSize: 20,
+        colorBoundary: 16,
+        tool: 'brush',
+      },
+    });
+
+    window.__embedStudio = studio;
+    const shadow = host.shadowRoot;
+
+    // The shadow-root stylesheets load asynchronously; wait before reading
+    // computed layout from the embedded widget.
+    const links = [...shadow.querySelectorAll('link[rel="stylesheet"]')];
+    await Promise.all(links.map((link) => {
+      if (link.sheet) return Promise.resolve();
+      return new Promise((resolve) => {
+        link.addEventListener('load', resolve, { once: true });
+        link.addEventListener('error', resolve, { once: true });
+        setTimeout(resolve, 1000);
+      });
+    }));
+
+    // Resolve the layout after the shadow stylesheets establish real sizes;
+    // the floating manager initializes its windows from the layer's bounds.
+    await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 40)));
+
+    const canvas = shadow.getElementById('canvas');
+    const layerRows = [...shadow.querySelectorAll('.layer-row')].map((row) => ({
+      name: row.querySelector('.layer-name').value,
+      blend: row.querySelector('.layer-blend').value,
+      locked: row.querySelector('.layer-lock-color').checked,
+      fixed: row.querySelector('.layer-fixed-color').value,
+      active: row.classList.contains('active'),
+    }));
+
+    return {
+      shadowMode: shadow.mode,
+      hostWidth: host.style.width,
+      hostHeight: host.style.height,
+      canvasWidth: canvas.width,
+      canvasHeight: canvas.height,
+      docPill: shadow.getElementById('doc-size-pill').textContent,
+      activePill: shadow.getElementById('active-layer-pill').textContent,
+      strokeRule: shadow.getElementById('stroke-rule').textContent,
+      brushInput: shadow.getElementById('brush-size').value,
+      layerRows,
+      swatches: shadow.querySelectorAll('.color-swatch').length,
+      floatingWindowCount: shadow.querySelectorAll('.floating-window').length,
+      floatingLayerPointerEvents: getComputedStyle(shadow.getElementById('floating-layer')).pointerEvents,
+      floatingLayout: [...shadow.querySelectorAll('.floating-window')].map((windowElement) => ({
+        id: windowElement.id,
+        left: Number.parseFloat(windowElement.style.left),
+        top: Number.parseFloat(windowElement.style.top),
+        width: Number.parseFloat(windowElement.style.width),
+        height: Number.parseFloat(windowElement.style.height),
+      })),
+      profile: studio.getProfile(),
+    };
+  });
+
+  assert.equal(embedInfo.shadowMode, 'open', 'Widget uses an open shadow root');
+  assert.equal(embedInfo.hostWidth, '800px', 'widgetSize width is applied to container');
+  assert.equal(embedInfo.hostHeight, '680px', 'widgetSize height is applied to container');
+  assert.equal(embedInfo.canvasWidth, 480, 'Embedded image width');
+  assert.equal(embedInfo.canvasHeight, 360, 'Embedded image height');
+  assert.equal(embedInfo.docPill, '480 × 360 px');
+  assert.equal(embedInfo.activePill, '赤の乗算');
+  assert.match(embedInfo.strokeRule, /固定色 #EF4444/, 'Profile locks the active layer color');
+  assert.equal(embedInfo.brushInput, '20');
+  assert.equal(embedInfo.swatches, 3, 'Profile palette is mounted');
+  assert.equal(embedInfo.floatingWindowCount, 3, 'Each input panel is a floating window');
+  assert.equal(embedInfo.floatingLayerPointerEvents, 'none', 'Floating layer passes canvas pointer events through');
+  assert.equal(embedInfo.floatingLayout[0].id, 'window-palette');
+  assert.equal(embedInfo.floatingLayout[0].left, 16, 'Palette window starts inset from the left boundary');
+  assert.equal(embedInfo.floatingLayout[0].top, 16, 'Palette window starts inset from the top boundary');
+  assert.equal(embedInfo.floatingLayout[0].width, 360, 'Palette window default width');
+  assert.equal(embedInfo.floatingLayout[1].id, 'window-tools');
+  assert.equal(embedInfo.floatingLayout[1].left, 392, 'Narrow container puts tools beside palette');
+  assert.equal(embedInfo.floatingLayout[1].width, 364, 'Narrow container caps each top-row window at half width');
+  assert.equal(embedInfo.floatingLayout[1].top, 16, 'Tool window shares the top row');
+  assert.equal(embedInfo.floatingLayout[2].id, 'window-layers');
+  assert.equal(embedInfo.floatingLayout[2].left, 16, 'Layers window starts below the palette');
+  assert.equal(embedInfo.floatingLayout[2].top, 398, 'Layers window starts below the palette');
+  assert.ok(
+    embedInfo.floatingLayout[2].top > embedInfo.floatingLayout[0].top,
+    'Container width drives floating-window responsive layout',
+  );
+
+  assert.deepEqual(
+    embedInfo.layerRows.map(({ name }) => name),
+    ['青の減算', '赤の乗算', '黄の背景'],
+    'Profile layer names appear top-to-bottom',
+  );
+  assert.deepEqual(
+    embedInfo.layerRows.map(({ blend }) => blend),
+    ['subtract', 'multiply', 'normal'],
+    'Profile blend modes are initialized',
+  );
+  assert.deepEqual(
+    embedInfo.layerRows.map(({ locked }) => locked),
+    [false, true, false],
+    'Profile fixed-color locks are initialized',
+  );
+  assert.deepEqual(
+    embedInfo.layerRows.map(({ fixed }) => fixed),
+    ['#111827', '#ef4444', '#111827'],
+  );
+  assert.deepEqual(embedInfo.layerRows.map(({ active }) => active), [false, true, false]);
+
+  assert.deepEqual(embedInfo.profile.imageSize, { width: 480, height: 360 });
+  assert.deepEqual(
+    embedInfo.profile.layers.map(({ name, blendMode, strokeColorLocked, fixedColor }) => ({
+      name,
+      blendMode,
+      strokeColorLocked,
+      fixedColor,
+    })),
+    [
+      { name: '黄の背景', blendMode: 'normal', strokeColorLocked: false, fixedColor: '#111827' },
+      { name: '赤の乗算', blendMode: 'multiply', strokeColorLocked: true, fixedColor: '#ef4444' },
+      { name: '青の減算', blendMode: 'subtract', strokeColorLocked: false, fixedColor: '#111827' },
+    ],
+  );
+  assert.equal(embedInfo.profile.activeLayer, 1);
+  assert.equal(embedInfo.profile.color, '#3b82f6');
+  assert.equal(embedInfo.profile.brushSize, 20);
+  assert.equal(embedInfo.profile.colorBoundary, 16);
+  assert.equal(embedInfo.profile.tool, 'brush');
+
+  await page.waitForTimeout(350);
+
+  // The active profile layer is locked to red and multiplies the yellow base.
+  await drawEmbedStroke({ x: 260, y: 300 }, { x: 400, y: 300 });
+  const embedBytes = await page.evaluate(async () => {
+    const studio = window.__embedStudio;
+    const rgba = studio.exportRGBA();
+    const offset = (300 * 480 + 300) * 4;
+    const png = await studio.exportPNG();
+    const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+    return {
+      rgbaIsUint8Array: rgba instanceof Uint8Array,
+      rgbaLength: rgba.byteLength,
+      rgbaPixel: Array.from(rgba.slice(offset, offset + 4)),
+      pngIsUint8Array: png instanceof Uint8Array,
+      pngLength: png.byteLength,
+      pngSignature: Array.from(png.slice(0, 8)),
+      pngWidth: view.getUint32(16),
+      pngHeight: view.getUint32(20),
+    };
+  });
+
+  assert.equal(embedBytes.rgbaIsUint8Array, true, 'exportRGBA returns Uint8Array');
+  assert.equal(embedBytes.rgbaLength, 480 * 360 * 4, 'RGBA byte length');
+  near(embedBytes.rgbaPixel[0], 234);
+  near(embedBytes.rgbaPixel[1], 55);
+  near(embedBytes.rgbaPixel[2], 6);
+  assert.equal(embedBytes.rgbaPixel[3], 255, 'Profile multiply stroke is opaque');
+
+  assert.equal(embedBytes.pngIsUint8Array, true, 'exportPNG resolves to Uint8Array');
+  assert.ok(embedBytes.pngLength > 1000, 'PNG bytes contain image data');
+  assert.deepEqual(
+    embedBytes.pngSignature,
+    [137, 80, 78, 71, 13, 10, 26, 10],
+    'PNG signature in TypedArray',
+  );
+  assert.equal(embedBytes.pngWidth, 480, 'PNG bytes encode image width');
+  assert.equal(embedBytes.pngHeight, 360, 'PNG bytes encode image height');
+
+  const embedValidationErrors = await page.evaluate(async () => {
+    const { createCanvasStudio } = await import('./js/widget-api.js');
+    const probe = (options) => {
+      try {
+        createCanvasStudio(options);
+        return null;
+      } catch (error) {
+        return `${error.name}: ${error.message}`;
+      }
+    };
+
+    return {
+      badImageSize: probe({
+        container: 'body',
+        imageSize: { width: 0, height: 360 },
+        widgetSize: { width: 600, height: 500 },
+      }),
+      badWidgetSize: probe({
+        container: 'body',
+        imageSize: { width: 100, height: 100 },
+        widgetSize: { width: 0, height: 500 },
+      }),
+      badBlendMode: probe({
+        container: 'body',
+        imageSize: { width: 100, height: 100 },
+        profile: { layers: [{ name: '描画', blendMode: 'screen' }] },
+      }),
+      badActiveLayer: probe({
+        container: 'body',
+        imageSize: { width: 100, height: 100 },
+        profile: { layers: [{ name: '描画' }], activeLayer: '存在しない' },
+      }),
+      duplicateContainer: probe({
+        container: '#embed-host',
+        imageSize: { width: 100, height: 100 },
+      }),
+    };
+  });
+
+  assert.match(embedValidationErrors.badImageSize, /RangeError/);
+  assert.match(embedValidationErrors.badWidgetSize, /RangeError/);
+  assert.match(embedValidationErrors.badBlendMode, /TypeError/);
+  assert.match(embedValidationErrors.badActiveLayer, /RangeError/);
+  assert.match(embedValidationErrors.duplicateContainer, /already has an active/);
+
+  // A second widget in another container stays independent; profile and size
+  // are local to its shadow root.
+  const secondEmbed = await page.evaluate(() => {
+    const host = document.createElement('div');
+    host.id = 'embed-host-2';
+    host.style.position = 'fixed';
+    host.style.left = '820px';
+    host.style.top = '20px';
+    host.style.zIndex = '20';
+    document.body.appendChild(host);
+
+    const studio = window.__createCanvasStudio({
+      container: host,
+      imageSize: { width: 200, height: 160 },
+      widgetSize: { width: 600, height: 520 },
+      profile: {
+        layers: [{ name: '青の背景', blendMode: 'normal', fill: '#3b82f6' }],
+        activeLayer: 0,
+        palette: ['#3b82f6'],
+        color: '#3b82f6',
+        brushSize: 5,
+        colorBoundary: 24,
+        tool: 'eraser',
+      },
+    });
+    window.__embedStudio2 = studio;
+
+    const shadow = host.shadowRoot;
+    const canvas = shadow.getElementById('canvas');
+    const rgba = studio.exportRGBA();
+    const offset = (10 * 200 + 10) * 4;
+
+    return {
+      canvasWidth: canvas.width,
+      canvasHeight: canvas.height,
+      docPill: shadow.getElementById('doc-size-pill').textContent,
+      activePill: shadow.getElementById('active-layer-pill').textContent,
+      toolEraserPressed: shadow.getElementById('tool-eraser').getAttribute('aria-pressed'),
+      toolBrushPressed: shadow.getElementById('tool-brush').getAttribute('aria-pressed'),
+      brushInput: shadow.getElementById('brush-size').value,
+      layerRows: shadow.querySelectorAll('.layer-row').length,
+      rgbaIsUint8Array: rgba instanceof Uint8Array,
+      rgbaLength: rgba.byteLength,
+      rgbaPixel: Array.from(rgba.slice(offset, offset + 4)),
+    };
+  });
+
+  assert.equal(secondEmbed.canvasWidth, 200);
+  assert.equal(secondEmbed.canvasHeight, 160);
+  assert.equal(secondEmbed.docPill, '200 × 160 px');
+  assert.equal(secondEmbed.activePill, '青の背景');
+  assert.equal(secondEmbed.toolEraserPressed, 'true');
+  assert.equal(secondEmbed.toolBrushPressed, 'false');
+  assert.equal(secondEmbed.brushInput, '5');
+  assert.equal(secondEmbed.layerRows, 1);
+  assert.equal(secondEmbed.rgbaIsUint8Array, true);
+  assert.equal(secondEmbed.rgbaLength, 200 * 160 * 4);
+  assert.deepEqual(secondEmbed.rgbaPixel, [59, 130, 246, 255]);
+
+  const embedCleanup = await page.evaluate(() => {
+    window.__embedStudio2.destroy();
+    const host2 = document.getElementById('embed-host-2');
+    const host2Children = host2.shadowRoot.children.length;
+    const host2Width = host2.style.width;
+    host2.remove();
+
+    window.__embedStudio.destroy();
+    const host1 = document.getElementById('embed-host');
+    const host1Children = host1.shadowRoot.children.length;
+    const host1Width = host1.style.width;
+    host1.remove();
+
+    return { host1Children, host1Width, host2Children, host2Width };
+  });
+
+  assert.equal(embedCleanup.host1Children, 0, 'Destroy clears the widget shadow root');
+  assert.equal(embedCleanup.host2Children, 0, 'Destroy clears the second widget');
+  assert.equal(embedCleanup.host1Width, '', 'Destroy restores the container style');
+  assert.equal(embedCleanup.host2Width, '', 'Destroy restores the second container style');
+
+  /* ---------- Floating input windows ---------- */
+  await page.waitForTimeout(120);
+
+  const initialFloating = await page.evaluate(() => ({
+    count: document.querySelectorAll('.floating-window').length,
+    resizeHandles: document.querySelectorAll('.window-resize-handle').length,
+    layerPointerEvents: getComputedStyle(document.getElementById('floating-layer')).pointerEvents,
+    layerWidth: document.getElementById('floating-layer').getBoundingClientRect().width,
+    windows: [...document.querySelectorAll('.floating-window')].map((windowElement) => ({
+      id: windowElement.id,
+      left: Number.parseFloat(windowElement.style.left),
+      top: Number.parseFloat(windowElement.style.top),
+      width: Number.parseFloat(windowElement.style.width),
+      height: Number.parseFloat(windowElement.style.height),
+    })),
+  }));
+
+  assert.equal(initialFloating.count, 3, 'Palette, tools, and layers are floating windows');
+  assert.equal(initialFloating.resizeHandles, 3, 'Every floating window has a resize handle');
+  assert.equal(initialFloating.layerPointerEvents, 'none', 'The floating layer passes canvas events through');
+  assert.equal(initialFloating.layerWidth, 1400, 'Floating windows are bounded by the canvas stage');
+  const initialPalette = initialFloating.windows.find((windowElement) => windowElement.id === 'window-palette');
+  const initialTools = initialFloating.windows.find((windowElement) => windowElement.id === 'window-tools');
+  assert.equal(initialPalette.left, 16, 'Palette starts away from the outer left boundary');
+  assert.equal(initialPalette.top, 16);
+  assert.equal(initialPalette.width, 360);
+  assert.equal(initialPalette.height, 334);
+  assert.equal(initialTools.left, 1004, 'Tools start inset from the outer right boundary');
+  assert.equal(initialTools.top, 16);
+  assert.equal(initialTools.width, 380);
+  assert.equal(initialTools.height, 370);
+
+  // Moving a left edge to within the inclusive 10px threshold attaches it to
+  // the outer left boundary of the floating layer.
+  await dragWindowPart('window-palette', '.window-grip', -7, 0);
+  assert.equal((await floatingGeometry('window-palette')).left, 0, 'Left edge snaps at 9px');
+
+  // At 11px it does not attach.
+  await dragWindowPart('window-palette', '.window-grip', 11, 0);
+  assert.equal((await floatingGeometry('window-palette')).left, 11, 'Left edge does not snap at 11px');
+
+  // At exactly 10px it does attach, proving the inclusive threshold.
+  await dragWindowPart('window-palette', '.window-grip', -1, 0);
+  assert.equal((await floatingGeometry('window-palette')).left, 0, 'Left edge snaps at exactly 10px');
+
+  // The bottom-right handle resizes in both directions and clamps to the
+  // minimum window size.
+  await dragWindowPart('window-palette', '.window-resize-handle', 60, 40);
+  const expandedPalette = await floatingGeometry('window-palette');
+  assert.equal(expandedPalette.width, 420, 'Palette grows horizontally via the resize handle');
+  assert.equal(expandedPalette.height, 374, 'Palette grows vertically via the resize handle');
+
+  await dragWindowPart('window-palette', '.window-resize-handle', -300, -300);
+  const minimumPalette = await floatingGeometry('window-palette');
+  assert.equal(minimumPalette.width, 220, 'Palette width clamps at the minimum');
+  assert.equal(minimumPalette.height, 150, 'Palette height clamps at the minimum');
+
+  // Right-edge outer snapping uses right-edge proximity. Tools begin inset
+  // 16px; moving 7px puts their right edge 9px from the layer boundary.
+  await dragWindowPart('window-tools', '.window-grip', 7, 0);
+  const rightSnappedTools = await floatingGeometry('window-tools');
+  assert.equal(rightSnappedTools.left, 1020, 'Right edge snaps to the outer right boundary');
+
+  // Sibling attachment compares the dragged window's left edge to the other
+  // window's right edge. Palette is 220px wide and starts at x=0.
+  await dragWindowPart('window-tools', '.window-grip', -800, 0);
+  assert.equal((await floatingGeometry('window-tools')).left, 220, 'Tools left edge attaches to palette right edge');
+
+  await dragWindowPart('window-tools', '.window-resize-handle', 40, 25);
+  const resizedTools = await floatingGeometry('window-tools');
+  assert.equal(resizedTools.width, 420, 'Tools resize handle changes width');
+  assert.equal(resizedTools.height, 395, 'Tools resize handle changes height');
 
   assert.deepEqual(consoleErrors, [], 'No console errors');
   console.log('ALL TESTS PASSED');

@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Canvas Studio 埋め込みデモ</title>
+  <style>
+    html, body { margin: 0; background: #070b12; color: #eef3fb; font: 14px/1.5 system-ui, sans-serif; }
+    .host { max-width: 960px; margin: 24px auto; padding: 0 16px; }
+    h1 { font-size: 20px; }
+    p { color: #95a2b7; }
+    #editor { width: 900px; height: 720px; border: 1px solid #263044; border-radius: 12px; overflow: hidden; }
+    .host-actions { display: flex; align-items: center; gap: 12px; margin-top: 14px; flex-wrap: wrap; }
+    button { padding: 8px 14px; border: 1px solid #3a475f; border-radius: 8px; background: #18212d; color: #eef3fb; cursor: pointer; }
+    button:hover { background: #243044; }
+    #byte-status { color: #ffb08f; font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body>
+  <main class="host">
+    <h1>Canvas Studio 埋め込みデモ</h1>
+    <p>この div の中だけで描画 UI が動きます。ホスト側はモジュールを呼び出し、PNG バイトを TypedArray として受け取れます。</p>
+
+    <div id="editor"></div>
+
+    <div class="host-actions">
+      <button id="read-png" type="button">PNGバイトを取得</button>
+      <span id="byte-status">まだ取得していません</span>
+    </div>
+  </main>
+
+  <script type="module">
+    import { createCanvasStudio } from './js/widget-api.js';
+
+    const studio = createCanvasStudio({
+      container: '#editor',
+      imageSize: { width: 1024, height: 1024 },
+      widgetSize: { width: 900, height: 720 },
+      profile: {
+        layers: [
+          { name: '背景', blendMode: 'normal', fill: '#ffffff' },
+          {
+            name: '乗算レイヤー',
+            blendMode: 'multiply',
+            strokeColorLocked: true,
+            fixedColor: '#ef4444',
+          },
+          { name: '減算レイヤー', blendMode: 'subtract', strokeColorLocked: false },
+        ],
+        activeLayer: '乗算レイヤー',
+        palette: ['#111827', '#ef4444', '#facc15', '#3b82f6'],
+        color: '#3b82f6',
+        brushSize: 18,
+        colorBoundary: 24,
+        tool: 'brush',
+      },
+    });
+
+    const status = document.getElementById('byte-status');
+    document.getElementById('read-png').addEventListener('click', async () => {
+      const bytes = await studio.exportPNG();
+      const signature = Array.from(bytes.slice(0, 8)).join(' ');
+      status.textContent = `Uint8Array ${bytes.length.toLocaleString()} bytes / signature ${signature}`;
+    });
+
+    // Host applications can also read raw pixels synchronously:
+    // const rgba = studio.exportRGBA(); // Uint8Array, width * height * 4 bytes
+    // studio.destroy();
+
+    window.__canvasStudioDemo = studio;
+  </script>
+</body>
+</html>

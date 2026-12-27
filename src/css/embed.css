@@ -1,0 +1,154 @@
+/*
+ * Embedded widget CSS. style.css is loaded inside the widget's shadow root, so
+ * its page-level `body` and viewport media rules do not style the host page.
+ * This file supplies the shadow-root shell and responsive rules based on the
+ * widget container's own width, not the host viewport.
+ */
+
+:host {
+  display: block;
+}
+
+.studio-root {
+  color-scheme: dark;
+  --bg: #0b0f16;
+  --panel: rgba(22, 27, 38, 0.93);
+  --panel-soft: rgba(17, 21, 30, 0.88);
+  --surface: #131922;
+  --surface-hover: #18212d;
+  --field: #0e141d;
+  --border: rgba(255, 255, 255, 0.075);
+  --border-strong: #2b3648;
+  --text: #eef3fb;
+  --muted: #95a2b7;
+  --dim: #748196;
+  --accent: #ff7a59;
+  --accent-soft: #ffb08f;
+  --accent-2: #ff5e7e;
+  --danger: #ff7b72;
+  --radius: 16px;
+  --checker-a: #e2e7f1;
+  --checker-b: #f7f9fc;
+
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(circle at 12% -10%, rgba(255, 122, 89, 0.14), transparent 42%),
+    radial-gradient(circle at 94% 8%, rgba(116, 160, 255, 0.11), transparent 38%);
+  color: var(--text);
+  font-family: "Inter", "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", "Meiryo", system-ui, -apple-system, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+
+  container-type: inline-size;
+}
+
+/* Restore the desktop layout when a narrow host viewport triggers viewport
+ * media rules even though the widget container itself is wide. */
+@container (min-inline-size: 981px) {
+  .studio {
+    padding: 16px 20px 22px;
+  }
+
+  .stage-wrap {
+    flex: 1;
+    min-height: 240px;
+    height: auto;
+  }
+
+  .topbar {
+    padding: 14px 22px;
+  }
+
+  .header-controls {
+    width: auto;
+    gap: 12px;
+  }
+
+  .size-control {
+    width: auto;
+  }
+
+  .brand-title {
+    font-size: 20px;
+  }
+
+  .brand-sub {
+    font-size: 12px;
+  }
+}
+
+/* Let the workspace grow past a short host container when the widget
+ * container is narrow; the shadow shell scrolls instead of compressing the
+ * floating-window overlay. */
+@container (max-inline-size: 980px) {
+  .studio {
+    flex: none;
+    min-height: 0;
+    padding: 14px 14px 20px;
+  }
+
+  .stage-wrap {
+    flex: none;
+    height: clamp(260px, 58vh, 620px);
+  }
+}
+
+@container (max-inline-size: 640px) {
+  .topbar {
+    padding: 12px 14px;
+  }
+
+  .header-controls {
+    width: 100%;
+  }
+
+  .size-control {
+    width: 100%;
+  }
+
+}
+
+@container (max-inline-size: 420px) {
+  .brand-title {
+    font-size: 18px;
+  }
+
+  .brand-sub {
+    font-size: 11px;
+  }
+
+  .size-control input {
+    width: 68px;
+  }
+
+  .btn {
+    padding: 8px 11px;
+  }
+
+  .panel:not(.floating-window) {
+    padding: 14px;
+  }
+
+  .layer-row {
+    grid-template-columns: 30px 42px minmax(0, 1fr) 30px;
+    gap: 8px;
+  }
+
+  .layer-thumb {
+    width: 42px;
+    height: 42px;
+  }
+
+  .dialog-card {
+    padding: 20px;
+  }
+}

@@ -1,16 +1,16 @@
 /**
- * PNG export helper. Composites the visible layers into a fresh canvas at the
- * document's native pixel dimensions and triggers a browser download.
+ * Image export helpers. Exports always composite only committed pixels from
+ * visible layers at the document's native pixel dimensions. Selection overlays
+ * and in-progress previews are not included.
  */
 
 import { drawComposite } from './renderer.js';
 
 /**
  * @param {import('./layers.js').LayerManager} layerManager
- * @param {string} [filename]
- * @returns {Promise<{filename: string, blob: Blob, width: number, height: number}>}
+ * @returns {HTMLCanvasElement}
  */
-export async function exportPng(layerManager, filename = null) {
+export function createCompositeCanvas(layerManager) {
   const { width, height } = layerManager;
   const outputCanvas = document.createElement('canvas');
   outputCanvas.width = width;
@@ -18,13 +18,53 @@ export async function exportPng(layerManager, filename = null) {
 
   const ctx = outputCanvas.getContext('2d');
   if (!ctx) {
-    throw new Error('PNGの書き出しに必要なキャンバスを作成できませんでした。');
+    throw new Error('書き出しに必要なキャンバスを作成できませんでした。');
   }
 
-  // The displayed canvas may show a preview, but exports always use only
-  // committed pixels from visible layers.
   drawComposite(ctx, layerManager.layers);
+  return outputCanvas;
+}
 
+/**
+ * Return encoded PNG bytes. canvas.toBlob() is asynchronous, so this API
+ * returns a Promise.
+ *
+ * @param {import('./layers.js').LayerManager} layerManager
+ * @returns {Promise<Uint8Array>}
+ */
+export async function exportPngBytes(layerManager) {
+  const blob = await canvasToBlob(createCompositeCanvas(layerManager));
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+/**
+ * Return raw RGBA pixels synchronously. Bytes are row-major from the top-left
+ * pixel, four bytes per pixel in R, G, B, A order.
+ *
+ * @param {import('./layers.js').LayerManager} layerManager
+ * @returns {Uint8Array}
+ */
+export function exportRgbaBytes(layerManager) {
+  const canvas = createCompositeCanvas(layerManager);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('合成イメージを読み取るキャンバスを作成できませんでした。');
+  }
+
+  const pixels = ctx.getImageData(0, 0, layerManager.width, layerManager.height);
+  return new Uint8Array(pixels.data);
+}
+
+/**
+ * Download a PNG file from the browser.
+ *
+ * @param {import('./layers.js').LayerManager} layerManager
+ * @param {string} [filename]
+ * @returns {Promise<{filename: string, blob: Blob, width: number, height: number}>}
+ */
+export async function exportPng(layerManager, filename = null) {
+  const { width, height } = layerManager;
+  const outputCanvas = createCompositeCanvas(layerManager);
   const blob = await canvasToBlob(outputCanvas);
   const resolvedName = filename ?? `oekaki-${width}x${height}.png`;
   const url = URL.createObjectURL(blob);

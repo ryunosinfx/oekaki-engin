@@ -18,6 +18,34 @@ python3 -m http.server 8000
 
 紹介ページとマニュアルはスクリーンショットを使ったHTMLで、ブラウザでそのまま閲覧できます。
 
+## 別プロダクトへの埋め込み
+
+`src/` 一式をホストプロダクトの任意のディレクトリへ追加し、`src/js/widget-api.js` の `createCanvasStudio` を呼び出すと、指定した `div` の中だけで描画UIを動かせます。入力では画像サイズ・表示サイズ・初期レイヤーの名前／合成モード／固定色などのプロファイルを渡し、出力ではPNGバイトとRGBA画素を `Uint8Array`（TypedArray）として受け取れます。ウィジェットはコンテナの open shadow root 内に構築されるため、ホストページのCSSやIDと競合しません。
+
+```js
+import { createCanvasStudio } from './vendor/canvas-studio/src/js/widget-api.js';
+
+const studio = createCanvasStudio({
+  container: '#editor',
+  imageSize: { width: 1024, height: 1024 },
+  widgetSize: { width: 900, height: 720 },
+  profile: {
+    layers: [
+      { name: '背景', blendMode: 'normal', fill: '#ffffff' },
+      { name: '線', blendMode: 'multiply', strokeColorLocked: true, fixedColor: '#ef4444' },
+    ],
+    activeLayer: '線',
+    brushSize: 16,
+    colorBoundary: 24,
+  },
+});
+
+const pngBytes = await studio.exportPNG(); // Promise<Uint8Array>
+const rgbaBytes = studio.exportRGBA();    // Uint8Array（同期）
+```
+
+詳細な入力契約、プロファイル項目、返り値、TypedArrayの内容、エラー条件は [docs/embed-api.md](embed-api.md) を参照してください。最小デモは `src/embed-demo.html` です。
+
 ## 機能
 
 - **キャンバスサイズ**: デフォルトは 1024 × 1024 px。ヘッダーで幅・高さを指定して任意サイズ（1〜4096 px）の新しいキャンバスを作成できます。
@@ -30,7 +58,9 @@ python3 -m http.server 8000
 - **範囲選択**: 投げ縄はドラッグで閉じた多角形を選択します。色範囲は「色範囲」ツールで起点をクリックし、境界線の段階（1〜255、初期値24）未満のRGBA差を持つ4隣接の連続画素を選択します。選択はレイヤーごとに保持され、ブラシ／消しゴムは選択範囲内だけに作用します。選択の設定・置換・解除はUNDO／REDOに対応します。
 - **UNDO / REDO**: ストローク、消しゴム、レイヤー追加・削除・表示切替・不透明度・名前変更・消去、合成モード、ストローク色の固定／固定色変更、範囲選択の設定・置換・解除を最大60操作まで戻す/やり直せます。
 - **PNG保存**: 表示中のレイヤーを各行の合成モードで合成し、実際のキャンバスサイズの PNG としてダウンロードします。背景レイヤーを隠したり消したりした部分は透明として保存されます。選択範囲の着色や境界線は編集用オーバーレイなので PNG には含まれません。
-- **レスポンシブ**: デスクトップではキャンバスとサイドバーの2カラム、狭い画面では縦積みになります。
+- **フロート入力ウィンドウ**: カラーパレット・描画ツール・レイヤーをそれぞれ独立した小ウィンドウに格納します。タイトルバーをドラッグして移動でき、右下のハンドルでリサイズできます（最小 220 × 150 px。ステージがそれより小さい場合は収まる範囲まで）。外側がステージ外枠または隣接ウィンドウに 10px 以内（10px を含む）で接近すると自動で吸着します。横方向は左端を相手の右端に、右端を相手の左端に接続し、ステージ外枠へは左端／右端基準で接続します。縦方向も同様に上端／下端基準で吸着します。
+- **レスポンシブ**: デスクトップではステージ幅いっぱいにキャンバスを表示し、入力ウィンドウをステージ上にフロートさせます。狭い画面ではステージ幅を基準に、パレットと描画ツールを上段の左右2列、レイヤーを下段に配置します。
+- **埋め込みAPI**: `widget-api.js` の `createCanvasStudio` で、画像サイズ・表示サイズ・初期レイヤープロファイルを指定して任意の `div` にウィジェットを構築できます。PNGバイト（`Promise<Uint8Array>`）とRGBA画素（`Uint8Array`）をAPIとして取得できます。ウィジェットはコンテナ幅に基づいてレスポンシブ表示されます。
 
 ## ショートカット
 
@@ -48,6 +78,7 @@ python3 -m http.server 8000
 | ファイル | 役割 |
 | --- | --- |
 | `src/js/config.js` | 既定値、色の正規化、キャンバスサイズ検証、合成モード・色範囲の境界線定数 |
+| `src/js/profile.js` | 埋め込みプロファイル（画像サイズ、初期レイヤー、合成モード、固定色、パレット、ツール設定）の検証・正規化（DOM非依存） |
 | `src/js/palette.js` | カラーパレットの選択・追加・削除モデル（DOM非依存） |
 | `src/js/stroke.js` | `Stroke` データ、滑らかな描画、描画モードの上書き、UNDO用パッチ領域の計算 |
 | `src/js/layers.js` | `Layer` と `LayerManager`（レイヤー canvas、追加・削除・不透明度、合成モード、色固定、選択範囲の保持） |
@@ -56,9 +87,13 @@ python3 -m http.server 8000
 | `src/js/renderer.js` | レイヤー合成（そのまま／乗算／減算）、プレビュー合成、表示 canvas の更新、選択オーバーレイ、合成画像の取得 |
 | `src/js/stroke-engine.js` | ポインター入力、ドラッグ中のプレビュー、選択範囲でのクリップ、ストローク確定 |
 | `src/js/selection-engine.js` | 投げ縄のドラッグと色範囲のクリック入力、選択範囲の確定・解除の履歴コマンド |
-| `src/js/exporter.js` | 表示レイヤーの合成と PNG ダウンロード（選択オーバーレイを含まない） |
-| `src/js/ui.js` | パレット・ツール・選択範囲操作・レイヤー一覧（合成モード／色固定）・履歴ボタン・ダイアログ・トースト |
-| `src/js/app.js` | モジュールの組み立て、新規キャンバス作成、選択エンジンの接続、キーボードショートカット |
+| `src/js/exporter.js` | 表示レイヤーの合成、PNGダウンロード、PNGバイト（`Promise<Uint8Array>`）とRGBA画素（`Uint8Array`）の返却（選択オーバーレイを含まない） |
+| `src/js/ui.js` | パレット・ツール・選択範囲操作・レイヤー一覧（合成モード／色固定）・履歴ボタン・ダイアログ・トースト。ID解決は渡された `Document` / `ShadowRoot` に限定される |
+| `src/js/floating-windows.js` | フロート入力ウィンドウのタイトルバードラッグ、右下ハンドルリサイズ、10px以内の外枠・隣接ウィンドウ吸着、ステージ内への拘束、リサイズ追従（DOM） |
+| `src/js/app.js` | `mountStudio` による1インスタンスの組み立て、プロファイル適用、フロートウィンドウ管理、新規キャンバス作成、選択エンジン接続、キーボードショートカット。import時の自動実行はなく、埋め込みAPIから再利用できる |
+| `src/js/bootstrap.js` | standaloneページの起動エントリ（`mountStudio` を呼び出す） |
+| `src/js/widget-api.js` | 埋め込みAPI `createCanvasStudio`。コンテナのshadow root構築、モジュール読み込み、TypedArray出力、複数インスタンス／再利用管理 |
+| `src/js/widget-template.js` | standaloneページと埋め込みウィジェットが共有するUIマークアップ |
 
 ### UNDO の仕組み
 
@@ -79,8 +114,8 @@ python3 -m http.server 8000
 
 | ファイル | 役割 |
 | --- | --- |
-| `landing-pages/index.html` | Canvas Studioの紹介ページ（LP）。ヒーロー、合成／色固定／範囲選択を含む機能紹介、4ステップ、FAQ |
-| `landing-pages/manual.html` | ブラウザで閲覧するHTMLマニュアル。画面構成、描画、パレット、レイヤーの合成／色固定、範囲選択、UNDO／REDO、PNG保存、ショートカット、FAQ、仕様（11セクション） |
+| `landing-pages/index.html` | Canvas Studioの紹介ページ（LP）。ヒーロー、合成／色固定／範囲選択／埋め込みAPIを含む機能紹介、4ステップ、FAQ |
+| `landing-pages/manual.html` | ブラウザで閲覧するHTMLマニュアル。画面構成、描画、パレット、レイヤーの合成／色固定、範囲選択、UNDO／REDO、PNG保存と埋め込みバイナリAPI、ショートカット、FAQ、仕様（11セクション） |
 | `landing-pages/assets/base.css` | LPとマニュアル共通のデザイントークン、ヘッダー、ボタン、フッター |
 | `landing-pages/assets/landing.css` | LP用のレイアウトとスタイル |
 | `landing-pages/assets/manual.css` | マニュアル用のレイアウト、図、表、FAQのスタイル |
@@ -90,11 +125,11 @@ LPからアプリ本体へは `../src/`、マニュアルへは `manual.html` �
 
 スクリーンショットは実際のUI操作で撮影しています。
 
-- `hero.png`: 合成モードと色固定を設定した4レイヤーの作品、パレット、ツール、レイヤーを表示した完成画面
+- `hero.png`: 合成モードと色固定を設定した4レイヤーの作品と、ステージ上にフロートするパレット、ツール、レイヤーを表示した完成画面
 - `drawing.png`, `eraser.png`: ブラシ描画と消しゴムの透明化
 - `selection.png`: 投げ縄選択の着色・破線と、範囲内だけに描かれたストローク
 - `color-select.png`: 色範囲選択の着色と、範囲内だけに描かれたストローク
-- `layers.png`, `palette.png`, `history.png`: 合成モード／色固定付きレイヤー、ストローク色ルール付きパレット、履歴バーの実画面
+- `layers.png`, `palette.png`, `history.png`: 合成モード／色固定付きレイヤーのフロートウィンドウ、ストローク色ルール付きパレットのフロートウィンドウ、履歴バーの実画面
 - `new-canvas.png`: 任意サイズの新規作成確認ダイアログ
 - `export.png`: PNG保存と保存完了トースト
 - `mobile.png`: 狭い画面でのレスポンシブ表示
@@ -111,16 +146,20 @@ npx playwright install chromium
 npm test
 ```
 
-テストは、ドラッグ描画、カラーパレット、ブラシ／消しゴム、レイヤー操作、合成モードの画素結果、色固定、投げ縄／色範囲のクリップとUNDO／REDO、PNGサイズ、任意サイズの新規キャンバス、レスポンシブ表示を確認します。詳細は [test/README.md](../test/README.md) を参照してください。
+テストは、ドラッグ描画、カラーパレット、ブラシ／消しゴム、レイヤー操作、合成モードの画素結果、色固定、投げ縄／色範囲のクリップとUNDO／REDO、PNGサイズ、任意サイズの新規キャンバス、レスポンシブ表示、フロート入力ウィンドウの移動・10px吸着・サイズ変更を確認します。埋め込みAPIについては、任意の `div` への構築、初期プロファイル（レイヤー名・合成モード・固定色・パレット・線幅・境界線・ツール）の適用、shadow rootによる隔離、コンテナ幅レスポンシブ、`exportPNG()` / `exportRGBA()` のTypedArray内容とPNGサイズ、複数インスタンス、入力検証、`destroy()` による復元を確認します。詳細は [test/README.md](../test/README.md) を参照してください。
 
 ## ファイル構成
 
 ```text
 src/
   index.html
-  css/style.css
+  embed-demo.html
+  css/
+    style.css
+    embed.css
   js/
     config.js
+    profile.js
     palette.js
     stroke.js
     layers.js
@@ -131,7 +170,11 @@ src/
     selection-engine.js
     exporter.js
     ui.js
+    floating-windows.js
     app.js
+    bootstrap.js
+    widget-api.js
+    widget-template.js
 test/
   .gitignore
   e2e.mjs
@@ -160,5 +203,6 @@ landing-pages/
       export.png
 docs/
   README.md
+  embed-api.md
 LICENSE
 ```

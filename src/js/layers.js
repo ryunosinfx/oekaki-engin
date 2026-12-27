@@ -101,6 +101,59 @@ export class LayerManager {
     this.activeLayerId = background.id;
   }
 
+  /**
+   * Replace the stack with preconfigured layers from a host profile.
+   * Layer specs are ordered bottom-to-top. IDs and the next default layer number
+   * are reset so a profile behaves like a fresh document.
+   *
+   * @param {Array<{
+   *   name: string,
+   *   blendMode?: string,
+   *   strokeColorLocked?: boolean,
+   *   fixedColor?: string,
+   *   opacity?: number,
+   *   visible?: boolean,
+   *   fill?: string | null
+   * }>} layerSpecs
+   * @param {number} [activeLayerIndex]
+   */
+  applyProfile(layerSpecs, activeLayerIndex = layerSpecs.length - 1) {
+    if (!Array.isArray(layerSpecs) || layerSpecs.length === 0) {
+      throw new TypeError('layerSpecs must contain at least one layer.');
+    }
+
+    this.layers = [];
+    this.activeLayerId = null;
+    this._idCounter = 0;
+    this._nextLayerNumber = layerSpecs.length + 1;
+
+    for (const spec of layerSpecs) {
+      this._idCounter += 1;
+      const layer = new Layer({
+        id: `layer-${this._idCounter}`,
+        name: spec.name,
+        width: this.width,
+        height: this.height,
+        opacity: spec.opacity ?? 1,
+        visible: spec.visible !== false,
+        fill: spec.fill ?? null,
+        blendMode: spec.blendMode,
+        strokeColorLocked: spec.strokeColorLocked,
+        fixedColor: spec.fixedColor,
+      });
+      this.layers.push(layer);
+    }
+
+    const index = Math.max(
+      0,
+      Math.min(
+        Number.isInteger(activeLayerIndex) ? activeLayerIndex : this.layers.length - 1,
+        this.layers.length - 1,
+      ),
+    );
+    this.activeLayerId = this.layers[index].id;
+  }
+
   _buildLayer({ name, fill = null }) {
     this._idCounter += 1;
 

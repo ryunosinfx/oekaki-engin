@@ -1,0 +1,149 @@
+# Canvas Studio 埋め込みAPI
+
+Canvas Studio は、別プロダクトのページにディレクトリごと追加し、ESM モジュールを呼び出すだけで指定した `div` の中に描画 UI を構築できます。ホスト側はキャンバス画像のサイズ、表示領域のサイズ、初期レイヤー構成などのプロファイルを渡し、PNG バイトまたは RGBA 画素を `Uint8Array`（TypedArray）として受け取れます。
+
+## 追加と読み込み
+
+`src/` 一式をホストプロダクト内の任意のディレクトリ（例: `vendor/canvas-studio/src/`）へ配置し、`widget-api.js` を import します。CSS はモジュールの `import.meta.url` を基準に読み込まれるため、ホストHTMLに `<link rel="stylesheet">` を追加する必要はありません。
+
+```html
+<div id="editor"></div>
+
+<script type="module">
+  import { createCanvasStudio } from './vendor/canvas-studio/src/js/widget-api.js';
+
+  const studio = createCanvasStudio({
+    container: '#editor',
+    imageSize: { width: 1024, height: 1024 },
+    widgetSize: { width: 900, height: 720 },
+    profile: {
+      layers: [
+        { name: '背景', blendMode: 'normal', fill: '#ffffff' },
+        {
+          name: '線',
+          blendMode: 'multiply',
+          strokeColorLocked: true,
+          fixedColor: '#ef4444',
+        },
+      ],
+      activeLayer: '線',
+      palette: ['#111827', '#ef4444', '#3b82f6'],
+      color: '#3b82f6',
+      brushSize: 16,
+      colorBoundary: 24,
+      tool: 'brush',
+    },
+  });
+
+  // PNG バイト（Uint8Array）。canvas.toBlob() を使うため Promise を返す。
+  const pngBytes = await studio.exportPNG();
+  const blob = new Blob([pngBytes], { type: 'image/png' });
+  // 例: await fetch('/api/uploads', { method: 'POST', body: blob });
+
+  // 生の RGBA 画素（Uint8Array）。同期で取得できる。
+  const rgbaBytes = studio.exportRGBA();
+  console.log(pngBytes.constructor.name, pngBytes.byteLength);
+  console.log(rgbaBytes.constructor.name, rgbaBytes.byteLength);
+
+  // studio.destroy();
+</script>
+```
+
+ブラウザで確認できる最小デモは `src/embed-demo.html`（`http://localhost:8000/src/embed-demo.html`）です。
+
+## `createCanvasStudio(options)` の入力契約
+
+`createCanvasStudio` は指定コンテナへ同期的にウィジェットを構築し、コントローラーを返します。CSS の読み込み自体はブラウザの通常の非同期処理ですが、描画・書き出しAPIはスタイル読み込み完了前でも利用できます。
+
+| 項目 | 必須 | 内容 |
+| --- | --- | --- |
+| `container` | 必須 | 対象の `HTMLElement` またはそれを解決するCSSセレクター。描画UIはこの要素の内部（open shadow root）に構築されます。 |
+| `imageSize` | 任意 | キャンバス画像の解像度 `{ width, height }`。整数1〜4096 px。省略時は `1024 × 1024 px`。 |
+| `widgetSize` | 任意 | 画面内の表示領域 `{ width, height }`。正の数値（px）。指定時はコンテナの inline `width` / `height` を設定します。省略時はコンテナの既存CSSサイズを使用します。 |
+| `profile` | 任意 | 初期レイヤー、合成モード、固定色、パレット、色、線幅、色範囲の境界線、ツールを定義するオブジェクト。省略時は通常の初期状態です。 |
+
+`widgetSize` はUIの表示サイズ、`imageSize` はPNG/RGBAの実画素サイズです。コンテナには高さが必要です。`widgetSize` を渡さない場合は、ホストCSSで対象 `div` の幅・高さを設定してください。
+
+## `profile` の契約
+
+### `layers`
+
+`layers` は**下から上**の順で並べます。画面のレイヤー一覧には上から表示されます。省略時は白背景1枚です。空配列はエラーになります。
+
+| 項目 | 既定値 | 内容 |
+| --- | --- | --- |
+| `name` | 先頭は `背景`、以降は `レイヤー n` | 1〜40文字の文字列。 |
+| `blendMode` | `normal` | `normal`（そのまま）、`multiply`（乗算）、`subtract`（減算）。日本語表示名 `そのまま` / `乗算` / `減算` も受け付けます。 |
+| `strokeColorLocked` | `false` | `true` の場合、このレイヤーへのストロークはパレット選択色ではなく固定色を使います。 |
+| `fixedColor` | `#111827` | CSS hex color（`#rgb` も正規化）。固定色の設定値。 |
+| `opacity` | `1` | 0〜1。UIでは百分比表示。 |
+| `visible` | `true` | 初期表示状態。 |
+| `fill` | 最下層は `#ffffff`、それ以外は透明 | 初期塗り色。明示的に `fill: null` を渡すと透明な最下層を作れます。 |
+
+### その他のプロファイル項目
+
+| 項目 | 既定値 | 内容 |
+| --- | --- | --- |
+| `activeLayer` | 最上層 | 0始まりのレイヤー番号（下→上）またはレイヤー名（同名がある場合は最初に一致したレイヤー）。省略時は最上層を選択します。 |
+| `palette` | 12色の既定パレット | 1色以上の配列。`'#rrggbb'` 文字列または `{ value, name? }`。プロファイル由来の色は組み込み色として扱い、UIから削除できるのは後から追加したカスタム色のみです。 |
+| `color` | パレット先頭色 | 初期選択色。パレットにない色も指定できます。 |
+| `brushSize` | `8` | 整数1〜128 px。 |
+| `colorBoundary` | `24` | 色範囲選択の境界線段階。整数1〜255。RGBA差がこの値**以上**の画素を境界として選択から除外します。 |
+| `tool` | `brush` | `brush` / `eraser` / `lasso` / `color-select`。 |
+
+## 返り値（コントローラー）と TypedArray API
+
+`createCanvasStudio` は次のコントローラーを返します。
+
+| プロパティ / メソッド | 返り値 | 内容 |
+| --- | --- | --- |
+| `container` | `HTMLElement` | ウィジェットを構築したコンテナ。 |
+| `shadowRoot` | `ShadowRoot` | ウィジェットの open shadow root。 |
+| `exportPNG()` | `Promise<Uint8Array>` | 表示中のレイヤーを合成モード込みで合成した PNG バイト。PNG署名・幅・高さを含む実際のPNGデータ。`canvas.toBlob()` が非同期のため Promise。 |
+| `exportRGBA()` | `Uint8Array` | 生のRGBA画素を同期返却。左上画素から行優先、1画素4バイト（R, G, B, A）、全長は `width × height × 4`。 |
+| `getProfile()` | object | 現在の状態のスナップショット。画像サイズ、各レイヤーの名前・合成モード・固定色設定、選択レイヤー番号、パレット、選択色、線幅、境界線、ツールを含む。 |
+| `destroy()` | `void` | 入力リスナー・タイマーを除去し、shadow root の内容を消去し、`widgetSize` で変更したコンテナ inline サイズを復元します。 |
+
+`exportPNG()` と `exportRGBA()` のどちらも `Uint8Array`（TypedArray）を返しますが、内容は異なります。
+
+- `exportPNG()` は**エンコード済みPNGバイト**です。PNGとして保存・アップロードする場合はそのまま `Blob` やHTTP body に渡せます。
+- `exportRGBA()` は**圧縮されていない画素配列**です。PNG署名ではないため、画像ファイルとして保存するにはPNGエンコードが必要です。
+- どちらも表示用キャンバス上のプレビューや選択範囲の着色・境界線オーバーレイを含みません。非表示レイヤーは含まれず、各レイヤーの合成モード（そのまま／乗算／減算）と固定色設定は反映されます。
+
+## 埋め込み時の挙動
+
+- **DOM/CSSの隔離**: UIはコンテナの open shadow root 内に構築され、既存の `style.css` と専用の `embed.css` を読み込みます。ホストページの `body` レイアウトやCSS変数をウィジェット側へ持ち込まず、ウィジェットのスタイルをホストページ全体へ漏らしません。
+- **コンテナ幅に基づくレスポンシブ**: ウィジェットはホストのビューポートではなく、コンテナ自身の幅で2カラム／縦積みを切り替えます。狭い `div` に埋め込んでもキャンバスとサイドバーが重なりません。
+- **独立した複数インスタンス**: 別々のコンテナに複数ウィジェットを構築できます。各インスタンスは独自のキャンバス、レイヤー、履歴、ID解決、キーボードショートカットを持ちます。1つのコンテナで同時に複数のウィジェットは構築できません。
+- **キーボード**: `Ctrl/⌘ + Z`、`Ctrl/⌘ + Shift + Z`、`Ctrl + Y` はウィジェット内部の入力にだけ作用します。テキスト入力中はブラウザ標準の編集UNDO/REDOが優先されます。
+- **再利用**: `destroy()` 後、同じコンテナを再び渡せます（このAPIが作成したshadow rootを再利用します）。ホスト側が独自にshadow rootを付けているコンテナは使用できません。
+- **新規キャンバス**: ウィジェット内の「新しいキャンバスを作成」は既存アプリと同じく履歴を消去し、白背景1枚の通常状態へ戻します。`profile` は構築時の初期構成であり、新規作成時に再適用されません。
+
+## 入力エラー
+
+不正な入力は `TypeError` または `RangeError` で拒否され、コンテナのDOMは変更されません。
+
+- `container` が `HTMLElement` にならない
+- `imageSize` が1〜4096の整数でない
+- `widgetSize` が正の数値でない
+- `profile.layers` が空・項目がオブジェクトでない・名前が1〜40文字でない
+- `blendMode` が許可された3種（または日本語表示名）でない
+- `strokeColorLocked` / `visible` がbooleanでない
+- `fixedColor` / `fill` / palette / color がhex colorにならない
+- `opacity` が0〜1でない
+- `activeLayer` の番号・名前が存在しない
+- `brushSize` / `colorBoundary` が範囲外
+- `tool` が許可された4種でない
+- 同一コンテナに稼働中のウィジェットがある
+
+## モジュール構成との関係
+
+`widget-api.js` は既存の `app.js`、`profile.js`、`ui.js`、`exporter.js` などの再利用可能なESMモジュールをそのまま呼び出します。standaloneページは `bootstrap.js` から `mountStudio` を呼び、埋め込みは `widget-api.js` が shadow root を用意して同じ `mountStudio` を呼びます。描画・レイヤー・合成・選択・履歴のロジックを埋め込み用に複製していません。
+
+関連ファイル:
+
+- `src/js/widget-api.js`: 公開ファクトリ `createCanvasStudio`
+- `src/js/profile.js`: プロファイル検証・正規化
+- `src/js/widget-template.js`: standaloneページと共有するUIマークアップ
+- `src/css/embed.css`: shadow root用のシェルとコンテナ幅レスポンシブ
+- `src/embed-demo.html`: ホスト側からの呼び出しデモ

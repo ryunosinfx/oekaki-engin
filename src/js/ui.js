@@ -47,6 +47,7 @@ const TRASH_SVG = `
 export class StudioUI {
   /**
    * @param {{
+   *   root?: Document | ShadowRoot,
    *   palette: ColorPalette,
    *   layerManager: LayerManager,
    *   history: import('./history.js').HistoryManager,
@@ -60,6 +61,7 @@ export class StudioUI {
    * }} options
    */
   constructor(options) {
+    this.root = options.root ?? document;
     this.palette = options.palette;
     this.layerManager = options.layerManager;
     this.history = options.history;
@@ -76,42 +78,42 @@ export class StudioUI {
     this._toastTimer = null;
 
     this.elements = {
-      canvasWidth: byId('canvas-width'),
-      canvasHeight: byId('canvas-height'),
-      newCanvasBtn: byId('new-canvas-btn'),
-      exportBtn: byId('export-btn'),
-      docSizePill: byId('doc-size-pill'),
-      activeLayerPill: byId('active-layer-pill'),
-      undoBtn: byId('undo-btn'),
-      redoBtn: byId('redo-btn'),
-      historyLabel: byId('history-label'),
-      paletteGrid: byId('palette-grid'),
-      currentColorChip: byId('current-color-chip'),
-      currentColorLabel: byId('current-color-label'),
-      colorPicker: byId('color-picker'),
-      addColorBtn: byId('add-color-btn'),
-      strokeRule: byId('stroke-rule'),
-      toolBrush: byId('tool-brush'),
-      toolEraser: byId('tool-eraser'),
-      toolLasso: byId('tool-lasso'),
-      toolColorSelect: byId('tool-color-select'),
-      brushSizeInput: byId('brush-size'),
-      brushSizeOutput: byId('brush-size-output'),
-      sizePresets: byId('size-presets'),
-      colorBoundaryRow: byId('color-boundary-row'),
-      colorBoundaryInput: byId('color-boundary'),
-      colorBoundaryOutput: byId('color-boundary-output'),
-      selectionStatus: byId('selection-status'),
-      clearSelectionBtn: byId('clear-selection-btn'),
-      layerCount: byId('layer-count'),
-      addLayerBtn: byId('add-layer-btn'),
-      clearLayerBtn: byId('clear-layer-btn'),
-      layerList: byId('layer-list'),
-      toast: byId('toast'),
-      dialog: byId('new-canvas-dialog'),
-      dialogDescription: byId('dialog-description'),
-      dialogCancel: byId('dialog-cancel'),
-      dialogConfirm: byId('dialog-confirm'),
+      canvasWidth: byId(this.root, 'canvas-width'),
+      canvasHeight: byId(this.root, 'canvas-height'),
+      newCanvasBtn: byId(this.root, 'new-canvas-btn'),
+      exportBtn: byId(this.root, 'export-btn'),
+      docSizePill: byId(this.root, 'doc-size-pill'),
+      activeLayerPill: byId(this.root, 'active-layer-pill'),
+      undoBtn: byId(this.root, 'undo-btn'),
+      redoBtn: byId(this.root, 'redo-btn'),
+      historyLabel: byId(this.root, 'history-label'),
+      paletteGrid: byId(this.root, 'palette-grid'),
+      currentColorChip: byId(this.root, 'current-color-chip'),
+      currentColorLabel: byId(this.root, 'current-color-label'),
+      colorPicker: byId(this.root, 'color-picker'),
+      addColorBtn: byId(this.root, 'add-color-btn'),
+      strokeRule: byId(this.root, 'stroke-rule'),
+      toolBrush: byId(this.root, 'tool-brush'),
+      toolEraser: byId(this.root, 'tool-eraser'),
+      toolLasso: byId(this.root, 'tool-lasso'),
+      toolColorSelect: byId(this.root, 'tool-color-select'),
+      brushSizeInput: byId(this.root, 'brush-size'),
+      brushSizeOutput: byId(this.root, 'brush-size-output'),
+      sizePresets: byId(this.root, 'size-presets'),
+      colorBoundaryRow: byId(this.root, 'color-boundary-row'),
+      colorBoundaryInput: byId(this.root, 'color-boundary'),
+      colorBoundaryOutput: byId(this.root, 'color-boundary-output'),
+      selectionStatus: byId(this.root, 'selection-status'),
+      clearSelectionBtn: byId(this.root, 'clear-selection-btn'),
+      layerCount: byId(this.root, 'layer-count'),
+      addLayerBtn: byId(this.root, 'add-layer-btn'),
+      clearLayerBtn: byId(this.root, 'clear-layer-btn'),
+      layerList: byId(this.root, 'layer-list'),
+      toast: byId(this.root, 'toast'),
+      dialog: byId(this.root, 'new-canvas-dialog'),
+      dialogDescription: byId(this.root, 'dialog-description'),
+      dialogCancel: byId(this.root, 'dialog-cancel'),
+      dialogConfirm: byId(this.root, 'dialog-confirm'),
     };
 
     this._bindEvents();
@@ -151,6 +153,26 @@ export class StudioUI {
     }
     this.currentTool = tool;
     this.refreshTools();
+  }
+
+  /** Programmatically set the brush diameter in pixels. */
+  setBrushSize(value) {
+    this.brushSize = clampBrushSize(value);
+    this.refreshTools();
+  }
+
+  /** Programmatically set the color-selection boundary threshold. */
+  setColorBoundary(value) {
+    this.colorBoundary = clampColorBoundary(value);
+    this.refreshTools();
+  }
+
+  /** Release timers owned by the UI; DOM nodes remain owned by the mount root. */
+  destroy() {
+    if (this._toastTimer !== null) {
+      clearTimeout(this._toastTimer);
+      this._toastTimer = null;
+    }
   }
 
   refreshAll() {
@@ -945,8 +967,10 @@ export class StudioUI {
   }
 }
 
-function byId(id) {
-  const element = document.getElementById(id);
+function byId(root, id) {
+  const element = typeof root.getElementById === 'function'
+    ? root.getElementById(id)
+    : root.querySelector(`#${id}`);
   if (!element) {
     throw new Error(`Required UI element #${id} is missing.`);
   }
