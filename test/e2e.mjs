@@ -330,6 +330,38 @@ try {
     );
   }
 
+  async function pngPixelStats(buffer) {
+    return page.evaluate(async (dataUrl) => {
+      const image = new Image();
+      image.src = dataUrl;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(image, 0, 0);
+      const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      let red = 0;
+      let dark = 0;
+      let nonWhite = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i] < 250 || data[i + 1] < 250 || data[i + 2] < 250) nonWhite += 1;
+        if (data[i] > 200 && data[i + 1] < 120 && data[i + 2] < 120) red += 1;
+        if (data[i] < 90 && data[i + 1] < 90 && data[i + 2] < 90) dark += 1;
+      }
+      return { width: image.width, height: image.height, red, dark, nonWhite };
+    }, `data:image/png;base64,${buffer.toString('base64')}`);
+  }
+
+  async function setControlValue(locator, value) {
+    await locator.evaluate((element, nextValue) => {
+      element.value = nextValue;
+      element.dispatchEvent(new Event('input', { bubbles: true }));
+      element.dispatchEvent(new Event('change', { bubbles: true }));
+    }, value);
+    await page.waitForTimeout(60);
+  }
+
   async function exportAndCheck(expectedWidth, expectedHeight) {
     const [download] = await Promise.all([
       page.waitForEvent('download'),
@@ -1443,6 +1475,9 @@ try {
         width: Number.parseFloat(windowElement.style.width),
         height: Number.parseFloat(windowElement.style.height),
       })),
+      tabBarHidden: shadow.getElementById('tab-bar').hidden,
+      tabListCount: shadow.querySelectorAll('.tab-item').length,
+      tabAddDisabled: shadow.getElementById('tab-add-btn').disabled,
       profile: studio.getProfile(),
     };
   });
@@ -1453,6 +1488,9 @@ try {
   assert.equal(embedInfo.canvasWidth, 480, 'Embedded image width');
   assert.equal(embedInfo.canvasHeight, 360, 'Embedded image height');
   assert.equal(embedInfo.docPill, '480 × 360 px');
+  assert.equal(embedInfo.tabBarHidden, true, 'Library embedding ignores standalone tabs');
+  assert.equal(embedInfo.tabListCount, 0, 'Embedded widget has no tab items');
+  assert.equal(embedInfo.tabAddDisabled, true, 'Embedded widget disables tab creation');
   assert.equal(embedInfo.activePill, '赤の乗算');
   assert.match(embedInfo.strokeRule, /固定色 #EF4444/, 'Profile locks the active layer color');
   assert.equal(embedInfo.brushInput, '20');
@@ -1587,6 +1625,21 @@ try {
         imageSize: { width: 100, height: 100 },
         profile: { layers: [{ name: '描画' }], activeLayer: '存在しない' },
       }),
+      badTextKind: probe({
+        container: 'body',
+        imageSize: { width: 100, height: 100 },
+        profile: { layers: [{ name: '文字', kind: 'image' }] },
+      }),
+      badTextPosition: probe({
+        container: 'body',
+        imageSize: { width: 100, height: 100 },
+        profile: { layers: [{ name: '文字', kind: 'text', text: { content: 'a', x: -1 } }] },
+      }),
+      badTextStyle: probe({
+        container: 'body',
+        imageSize: { width: 100, height: 100 },
+        profile: { layers: [{ name: '文字', kind: 'text', text: { style: { fontSize: 0 } } }] },
+      }),
       duplicateContainer: probe({
         container: '#embed-host',
         imageSize: { width: 100, height: 100 },
@@ -1598,6 +1651,9 @@ try {
   assert.match(embedValidationErrors.badWidgetSize, /RangeError/);
   assert.match(embedValidationErrors.badBlendMode, /TypeError/);
   assert.match(embedValidationErrors.badActiveLayer, /RangeError/);
+  assert.match(embedValidationErrors.badTextKind, /TypeError/);
+  assert.match(embedValidationErrors.badTextPosition, /RangeError/);
+  assert.match(embedValidationErrors.badTextStyle, /RangeError/);
   assert.match(embedValidationErrors.duplicateContainer, /already has an active/);
 
   // A second widget in another container stays independent; profile and size
@@ -1680,6 +1736,218 @@ try {
   assert.equal(embedCleanup.host1Width, '', 'Destroy restores the container style');
   assert.equal(embedCleanup.host2Width, '', 'Destroy restores the second container style');
 
+  /* ---------- Embedded SVG text profile + export ---------- */
+  const embedText = await page.evaluate(async () => {
+    const host = document.createElement('div');
+    host.id = 'embed-text-host';
+    host.style.position = 'fixed';
+    host.style.left = '120px';
+    host.style.top = '90px';
+    host.style.zIndex = '25';
+    document.body.appendChild(host);
+
+    const studio = window.__createCanvasStudio({
+      container: host,
+      imageSize: { width: 320, height: 240 },
+      widgetSize: { width: 700, height: 560 },
+      profile: {
+        layers: [
+          { name: '背景', blendMode: 'normal', fill: '#ffffff' },
+          {
+            name: '文字',
+            kind: 'text',
+            text: {
+              content: 'ABC\nDEF',
+              x: 80,
+              y: 90,
+              style: {
+                fontFamily: 'sans-serif',
+                fontSize: 60,
+                fontWeight: 700,
+                fontStyle: 'italic',
+                fill: '#ef4444',
+                stroke: '#111827',
+                strokeWidth: 2,
+                strokeLineJoin: 'round',
+                strokeLineCap: 'round',
+                letterSpacing: 4,
+                lineHeight: 1.2,
+                textDecoration: 'underline line-through',
+                textAnchor: 'start',
+                dominantBaseline: 'middle',
+                opacity: 0.8,
+              },
+            },
+          },
+        ],
+        activeLayer: '文字',
+      },
+    });
+    window.__embedTextStudio = studio;
+
+    const profile = studio.getProfile();
+    const rgba = studio.exportRGBA();
+    let rgbaRed = 0;
+    let rgbaDark = 0;
+    for (let i = 0; i < rgba.length; i += 4) {
+      if (rgba[i] > 200 && rgba[i + 1] < 120 && rgba[i + 2] < 120) rgbaRed += 1;
+      if (rgba[i] < 90 && rgba[i + 1] < 90 && rgba[i + 2] < 90) rgbaDark += 1;
+    }
+
+    const png = await studio.exportPNG();
+    const url = URL.createObjectURL(new Blob([png], { type: 'image/png' }));
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(image, 0, 0);
+    const pngData = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    let pngRed = 0;
+    let pngDark = 0;
+    for (let i = 0; i < pngData.length; i += 4) {
+      if (pngData[i] > 200 && pngData[i + 1] < 120 && pngData[i + 2] < 120) pngRed += 1;
+      if (pngData[i] < 90 && pngData[i + 1] < 90 && pngData[i + 2] < 90) pngDark += 1;
+    }
+    URL.revokeObjectURL(url);
+
+    const shadow = host.shadowRoot;
+    const textLayer = profile.layers.find((layer) => layer.kind === 'text');
+    return {
+      svg: textLayer.svg,
+      svgMarkup: {
+        isSvg: textLayer.svg.startsWith('<svg '),
+        hasText: textLayer.svg.includes('<text '),
+        hasTspans: (textLayer.svg.match(/<tspan /g) ?? []).length === 2,
+        hasLineHeightDy: textLayer.svg.includes('dy="72"'),
+        hasCssStyle:
+          textLayer.svg.includes('font-family:sans-serif')
+          && textLayer.svg.includes('font-size:60px')
+          && textLayer.svg.includes('fill:#ef4444')
+          && textLayer.svg.includes('stroke:#111827')
+          && textLayer.svg.includes('stroke-width:2px')
+          && textLayer.svg.includes('font-style:italic')
+          && textLayer.svg.includes('stroke-linejoin:round')
+          && textLayer.svg.includes('stroke-linecap:round')
+          && textLayer.svg.includes('letter-spacing:4px')
+          && textLayer.svg.includes('line-height:1.2')
+          && textLayer.svg.includes('opacity:0.8')
+          && textLayer.svg.includes('text-decoration:underline line-through')
+          && textLayer.svg.includes('text-anchor:start')
+          && textLayer.svg.includes('dominant-baseline:middle')
+          && textLayer.svg.includes('dominant-baseline="middle"'),
+      },
+      textModel: textLayer.text,
+      rgbaIsUint8Array: rgba instanceof Uint8Array,
+      rgbaLength: rgba.byteLength,
+      rgbaRed,
+      rgbaDark,
+      pngIsUint8Array: png instanceof Uint8Array,
+      pngLength: png.byteLength,
+      pngWidth: image.width,
+      pngHeight: image.height,
+      pngRed,
+      pngDark,
+      activePill: shadow.getElementById('active-layer-pill').textContent,
+      controlsHidden: shadow.getElementById('text-controls').hidden,
+      contentInput: shadow.getElementById('text-content').value,
+      xInput: shadow.getElementById('text-x').value,
+      yInput: shadow.getElementById('text-y').value,
+      fillInput: shadow.getElementById('text-fill').value,
+      fontSizeInput: shadow.getElementById('text-font-size').value,
+      fontWeightInput: shadow.getElementById('text-font-weight').value,
+      strokeEnabled: shadow.getElementById('text-stroke-enabled').checked,
+      anchorInput: shadow.getElementById('text-anchor').value,
+      baselineInput: shadow.getElementById('text-baseline').value,
+      fontStyleInput: shadow.getElementById('text-font-style').value,
+      joinInput: shadow.getElementById('text-stroke-linejoin').value,
+      capInput: shadow.getElementById('text-stroke-linecap').value,
+      decorationInput: shadow.getElementById('text-decoration').value,
+      textOpacityOutput: shadow.getElementById('text-opacity-output').textContent,
+      rowNames: [...shadow.querySelectorAll('.layer-row')].map((row) => row.querySelector('.layer-name').value),
+      badges: shadow.querySelectorAll('.layer-kind-badge').length,
+      topMoveUpDisabled: [...shadow.querySelectorAll('.layer-row')][0]
+        ?.querySelector('[data-layer-action="move-up"]').disabled,
+      topMoveDownDisabled: [...shadow.querySelectorAll('.layer-row')][0]
+        ?.querySelector('[data-layer-action="move-down"]').disabled,
+    };
+  });
+
+  assert.equal(embedText.activePill, '文字');
+  assert.equal(embedText.controlsHidden, false, 'Embedded text profile exposes text controls');
+  assert.equal(embedText.contentInput, 'ABC\nDEF');
+  assert.equal(embedText.xInput, '80');
+  assert.equal(embedText.yInput, '90');
+  assert.equal(embedText.fillInput, '#ef4444');
+  assert.equal(embedText.fontSizeInput, '60');
+  assert.equal(embedText.fontWeightInput, '700');
+  assert.equal(embedText.strokeEnabled, true);
+  assert.equal(embedText.anchorInput, 'left');
+  assert.equal(embedText.baselineInput, 'middle');
+  assert.equal(embedText.fontStyleInput, 'italic');
+  assert.equal(embedText.joinInput, 'round');
+  assert.equal(embedText.capInput, 'round');
+  assert.equal(embedText.decorationInput, 'underline line-through');
+  assert.equal(embedText.textOpacityOutput, '80%');
+  assert.deepEqual(embedText.rowNames, ['文字', '背景']);
+  assert.equal(embedText.badges, 1, 'Text layers show a kind badge');
+  assert.equal(embedText.topMoveUpDisabled, true);
+  assert.equal(embedText.topMoveDownDisabled, false);
+
+  assert.ok(embedText.svgMarkup.isSvg, 'Text layer keeps serialized SVG markup');
+  assert.ok(embedText.svgMarkup.hasText, 'SVG markup contains a <text> element');
+  assert.ok(embedText.svgMarkup.hasTspans, 'Multiline content is represented with tspans');
+  assert.ok(embedText.svgMarkup.hasLineHeightDy, 'CSS line-height is reflected in tspan dy values');
+  assert.ok(embedText.svgMarkup.hasCssStyle, 'CSS-like SVG presentation options are retained');
+
+  assert.deepEqual(embedText.textModel, {
+    content: 'ABC\nDEF',
+    x: 80,
+    y: 90,
+    style: {
+      fontFamily: 'sans-serif',
+      fontSize: 60,
+      fontWeight: 700,
+      fontStyle: 'italic',
+      fill: '#ef4444',
+      stroke: '#111827',
+      strokeWidth: 2,
+      strokeLineJoin: 'round',
+      strokeLineCap: 'round',
+      letterSpacing: 4,
+      lineHeight: 1.2,
+      opacity: 0.8,
+      textDecoration: 'underline line-through',
+      textAnchor: 'start',
+      dominantBaseline: 'middle',
+    },
+  });
+
+  assert.equal(embedText.rgbaIsUint8Array, true);
+  assert.equal(embedText.rgbaLength, 320 * 240 * 4);
+  assert.ok(embedText.rgbaRed > 0, 'exportRGBA composites the text fill');
+  assert.ok(embedText.rgbaDark > 0, 'exportRGBA composites the text stroke');
+
+  assert.equal(embedText.pngIsUint8Array, true);
+  assert.ok(embedText.pngLength > 1000);
+  assert.equal(embedText.pngWidth, 320);
+  assert.equal(embedText.pngHeight, 240);
+  assert.ok(embedText.pngRed > 0, 'PNG export rasterizes and composites the text fill');
+  assert.ok(embedText.pngDark > 0, 'PNG export rasterizes and composites the text stroke');
+
+  const embedTextCleanup = await page.evaluate(() => {
+    window.__embedTextStudio.destroy();
+    const host = document.getElementById('embed-text-host');
+    const children = host.shadowRoot.children.length;
+    const width = host.style.width;
+    host.remove();
+    return { children, width };
+  });
+  assert.equal(embedTextCleanup.children, 0);
+  assert.equal(embedTextCleanup.width, '', 'Destroy restores the embedded text host style');
+
   /* ---------- Floating input windows ---------- */
   await page.waitForTimeout(120);
 
@@ -1752,6 +2020,305 @@ try {
   const resizedTools = await floatingGeometry('window-tools');
   assert.equal(resizedTools.width, 420, 'Tools resize handle changes width');
   assert.equal(resizedTools.height, 395, 'Tools resize handle changes height');
+
+  /* ---------- SVG-equivalent text layers + movement ---------- */
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(120);
+
+  assert.equal(
+    await page.locator('#text-controls').evaluate((element) => element.hidden),
+    true,
+    'Text controls stay hidden while a paint layer is active',
+  );
+
+  await page.locator('#add-text-layer-btn').click();
+  await page.waitForTimeout(120);
+  assert.equal(await page.locator('#active-layer-pill').textContent(), 'テキスト 1');
+  assert.equal(
+    await page.locator('#text-controls').evaluate((element) => element.hidden),
+    false,
+    'Text controls appear for the active text layer',
+  );
+  assert.equal(await page.locator('.layer-kind-badge').count(), 1);
+  assert.match(
+    await page.locator('#history-label').textContent(),
+    /テキストレイヤーを追加/,
+  );
+
+  // Undo/redo the layer insertion itself.
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator('.layer-row').count(), 1);
+  assert.equal(await page.locator('#active-layer-pill').textContent(), '背景');
+  assert.equal(
+    await page.locator('#text-controls').evaluate((element) => element.hidden),
+    true,
+  );
+  await page.locator('#redo-btn').click();
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator('.layer-row').count(), 2);
+  assert.equal(await page.locator('#active-layer-pill').textContent(), 'テキスト 1');
+
+  await setControlValue(page.locator('#text-content'), 'HELLO\nWORLD');
+  await setControlValue(page.locator('#text-font-size'), '96');
+  await setControlValue(page.locator('#text-fill'), '#ef4444');
+  await page.locator('#text-stroke-enabled').evaluate((element) => {
+    element.checked = true;
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await page.waitForTimeout(80);
+  await setControlValue(page.locator('#text-stroke'), '#111827');
+  await setControlValue(page.locator('#text-stroke-width'), '2');
+  await setControlValue(page.locator('#text-anchor'), 'left');
+  await setControlValue(page.locator('#text-x'), '200');
+  await setControlValue(page.locator('#text-y'), '300');
+
+  assert.equal(await page.locator('#text-x').inputValue(), '200');
+  assert.equal(await page.locator('#text-y').inputValue(), '300');
+  assert.equal(await page.locator('#text-fill').inputValue(), '#ef4444');
+
+  const textInk = await page.evaluate(() => {
+    const canvas = document.getElementById('canvas');
+    const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+    let red = 0;
+    let dark = 0;
+    let nonWhite = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i] < 250 || data[i + 1] < 250 || data[i + 2] < 250) nonWhite += 1;
+      if (data[i] > 200 && data[i + 1] < 120 && data[i + 2] < 120) red += 1;
+      if (data[i] < 90 && data[i + 1] < 90 && data[i + 2] < 90) dark += 1;
+    }
+    return { red, dark, nonWhite };
+  });
+  assert.ok(textInk.red > 0, 'CSS fill is rasterized into the composite');
+  assert.ok(textInk.dark > 0, 'CSS stroke outline is rasterized into the composite');
+
+  // PNG export integrates the rasterized SVG text into the painted image.
+  const [textDownload] = await Promise.all([
+    page.waitForEvent('download'),
+    page.locator('#export-btn').click(),
+  ]);
+  const textPngBuffer = fs.readFileSync(await textDownload.path());
+  const textPngDimensions = pngDimensions(textPngBuffer);
+  assert.deepEqual(textPngDimensions, { width: 1024, height: 1024 });
+  const exportedTextStats = await pngPixelStats(textPngBuffer);
+  assert.ok(exportedTextStats.red > 0, 'Exported PNG contains the red text fill');
+  assert.ok(exportedTextStats.dark > 0, 'Exported PNG contains the dark text stroke');
+
+  // Dragging on the canvas moves the SVG text position. The brush engine skips
+  // text layers, and the movement engine records one UNDO/REDO command.
+  await drawStroke({ x: 512, y: 512 }, { x: 612, y: 562 }, 10);
+  assert.match(
+    await page.locator('#history-label').textContent(),
+    /テキストを移動/,
+  );
+  assert.equal(await page.locator('#text-x').inputValue(), '300');
+  assert.equal(await page.locator('#text-y').inputValue(), '350');
+
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator('#text-x').inputValue(), '200');
+  assert.equal(await page.locator('#text-y').inputValue(), '300');
+  await page.locator('#redo-btn').click();
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator('#text-x').inputValue(), '300');
+  assert.equal(await page.locator('#text-y').inputValue(), '350');
+
+  // Text layers participate in stack reordering with UNDO/REDO, using the same
+  // up/down controls as paint layers.
+  const inkBeforeReorder = await nonWhiteCount();
+  assert.ok(inkBeforeReorder > 0, 'Text is visible before moving its layer');
+  const textRow = page.locator('.layer-row.active');
+  assert.equal(
+    await textRow.locator('[data-layer-action="move-up"]').isDisabled(),
+    true,
+    'The top layer cannot move further up',
+  );
+  await textRow.locator('[data-layer-action="move-down"]').click();
+  await page.waitForTimeout(120);
+  assert.equal(await nonWhiteCount(), 0, 'Moving text behind the opaque background hides it');
+  assert.match(
+    await page.locator('#history-label').textContent(),
+    /レイヤーを下へ移動/,
+  );
+  assert.deepEqual(
+    await page.locator('.layer-row').evaluateAll((rows) => rows.map((row) => row.querySelector('.layer-name').value)),
+    ['背景', 'テキスト 1'],
+  );
+
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(100);
+  assert.equal(await nonWhiteCount(), inkBeforeReorder, 'Undo restores text above the background');
+  await page.locator('#redo-btn').click();
+  await page.waitForTimeout(100);
+  assert.equal(await nonWhiteCount(), 0, 'Redo moves text behind the background again');
+
+  const bottomTextRow = page.locator('.layer-row.active');
+  assert.equal(
+    await bottomTextRow.locator('[data-layer-action="move-down"]').isDisabled(),
+    true,
+    'The bottom layer cannot move further down',
+  );
+  await bottomTextRow.locator('[data-layer-action="move-up"]').click();
+  await page.waitForTimeout(120);
+  assert.equal(await nonWhiteCount(), inkBeforeReorder, 'Move up restores the text above the background');
+  assert.match(
+    await page.locator('#history-label').textContent(),
+    /レイヤーを上へ移動/,
+  );
+
+  // Clearing a text layer empties the SVG text; undo restores content, style,
+  // and position together.
+  await page.locator('#clear-layer-btn').click();
+  await page.waitForTimeout(100);
+  assert.equal(await nonWhiteCount(), 0, 'Clearing the text layer removes its glyphs');
+  assert.match(
+    await page.locator('#history-label').textContent(),
+    /テキストレイヤーを消去/,
+  );
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(100);
+  assert.equal(await nonWhiteCount(), inkBeforeReorder, 'Undo clear restores the rasterized text');
+  assert.equal(await page.locator('#text-content').inputValue(), 'HELLO\nWORLD');
+  assert.equal(await page.locator('#text-font-size').inputValue(), '96');
+  assert.equal(await page.locator('#text-fill').inputValue(), '#ef4444');
+  assert.equal(await page.locator('#text-x').inputValue(), '300');
+  assert.equal(await page.locator('#text-y').inputValue(), '350');
+
+  // Selection tools reject text layers and show a helpful toast.
+  await page.locator('#tool-lasso').click();
+  await clickCanvas({ x: 512, y: 512 }, 120);
+  assert.match(
+    await page.locator('#toast').textContent(),
+    /テキストレイヤーでは範囲選択できません/,
+  );
+  await page.locator('#tool-brush').click();
+
+  /* ---------- Standalone image tabs ---------- */
+  assert.equal(
+    await page.locator('#tab-bar').evaluate((element) => element.hidden),
+    false,
+    'Standalone page shows the image-tab bar',
+  );
+  assert.equal(await page.locator('.tab-item').count(), 1);
+  assert.equal(
+    await page.locator('.tab-close').isDisabled(),
+    true,
+    'The last remaining tab cannot be closed',
+  );
+  assert.match(
+    await page.locator('#tab-memory').textContent(),
+    /画像キャッシュ目安/,
+    'Tab indicator reports approximate image-cache usage',
+  );
+
+  const tabOneInk = await nonWhiteCount();
+  assert.ok(tabOneInk > 0, 'The first tab has text content before switching');
+  const tabOneHistoryLabel = await page.locator('#history-label').textContent();
+  const tabOneSizePill = await page.locator('#doc-size-pill').textContent();
+  assert.equal(await page.locator('#active-layer-pill').textContent(), 'テキスト 1');
+
+  await page.locator('#tab-add-btn').click();
+  await page.waitForTimeout(180);
+  assert.equal(await page.locator('.tab-item').count(), 2, 'A new tab is created');
+  assert.equal(
+    await page.locator('.tab-item.active .tab-select').textContent(),
+    '画像 2',
+    'The newly added tab becomes active',
+  );
+  assert.equal(
+    await page.locator('#doc-size-pill').textContent(),
+    tabOneSizePill,
+    'New tab uses the requested document dimensions',
+  );
+  assert.equal(await nonWhiteCount(), 0, 'The new tab starts as a blank background');
+  assert.equal(await page.locator('#active-layer-pill').textContent(), '背景');
+  assert.equal(await page.locator('#undo-btn').isDisabled(), true, 'New tab has its own empty history');
+  assert.match(
+    await page.locator('#tab-memory').textContent(),
+    /2\/8/,
+    'Tab count is shown in the memory-conscious indicator',
+  );
+
+  // Tab 2 has its own layers and history. Switching back must restore tab 1's
+  // compressed raster and its history without executing tab 2's commands.
+  await page.locator('#color-picker').evaluate((element) => {
+    element.value = '#3b82f6';
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await setBrush(24);
+  await drawStroke({ x: 180, y: 360 }, { x: 800, y: 360 }, 16);
+  assert.ok(await nonWhiteCount() > 0, 'A stroke is committed in tab 2');
+  assert.match(await page.locator('#history-label').textContent(), /ストローク/);
+  assert.equal(await page.locator('#undo-btn').isDisabled(), false);
+
+  await page.locator('.tab-select').filter({ hasText: '画像 1' }).click();
+  await page.waitForTimeout(400);
+  assert.equal(
+    await page.locator('.tab-item.active .tab-select').textContent(),
+    '画像 1',
+    'Switching returns to tab 1',
+  );
+  assert.equal(await nonWhiteCount(), tabOneInk, 'Tab 1 raster is restored from its compressed cache');
+  assert.equal(
+    await page.locator('#history-label').textContent(),
+    tabOneHistoryLabel,
+    'Tab 1 history is preserved independently of tab 2',
+  );
+  assert.equal(await page.locator('#active-layer-pill').textContent(), 'テキスト 1');
+  assert.equal(
+    await page.locator('#text-content').inputValue(),
+    'HELLO\nWORLD',
+    'Tab 1 text model survives the switch',
+  );
+  assert.equal(
+    await page.locator('.tab-item.active .tab-close').isDisabled(),
+    false,
+    'A close button is enabled when more than one tab exists',
+  );
+
+  await page.locator('.tab-select').filter({ hasText: '画像 2' }).click();
+  await page.waitForTimeout(400);
+  assert.ok(await nonWhiteCount() > 0, 'Tab 2 stroke is restored');
+  assert.match(await page.locator('#history-label').textContent(), /ストローク/);
+
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(100);
+  assert.equal(await nonWhiteCount(), 0, 'Tab 2 undo works after its raster restore');
+  await page.locator('#redo-btn').click();
+  await page.waitForTimeout(100);
+  assert.ok(await nonWhiteCount() > 0, 'Tab 2 redo works after its raster restore');
+
+  await page.locator('.tab-item.active .tab-close').click();
+  await page.waitForTimeout(400);
+  assert.equal(await page.locator('.tab-item').count(), 1, 'Closing the active tab leaves the other tab');
+  assert.equal(
+    await page.locator('.tab-item.active .tab-select').textContent(),
+    '画像 1',
+    'Closing the active tab activates the remaining tab',
+  );
+  assert.equal(await nonWhiteCount(), tabOneInk, 'Remaining tab raster and text are restored');
+  assert.equal(await page.locator('#text-content').inputValue(), 'HELLO\nWORLD');
+  assert.equal(await page.locator('#undo-btn').isDisabled(), false, 'Remaining tab keeps its undo history');
+  assert.equal(
+    await page.locator('.tab-close').isDisabled(),
+    true,
+    'Closing the last tab is prevented',
+  );
+
+  // The standalone editor caps the number of live tabs and reports the count.
+  for (let index = 0; index < 7; index += 1) {
+    await page.locator('#tab-add-btn').click();
+    await page.waitForTimeout(140);
+  }
+  assert.equal(await page.locator('.tab-item').count(), 8, 'Standalone tabs are capped at eight');
+  assert.equal(
+    await page.locator('#tab-add-btn').isDisabled(),
+    true,
+    'Tab creation is disabled at the cap',
+  );
+  assert.match(await page.locator('#tab-memory').textContent(), /8\/8/);
 
   assert.deepEqual(consoleErrors, [], 'No console errors');
   console.log('ALL TESTS PASSED');

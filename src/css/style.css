@@ -273,6 +273,115 @@ input {
   min-height: 0;
 }
 
+/* Standalone image tabs. The bar is hidden when the library embedding API mounts. */
+.tab-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.tab-bar[hidden] {
+  display: none;
+}
+
+.tab-list {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 2px 0;
+}
+
+.tab-item {
+  display: flex;
+  align-items: stretch;
+  flex: 0 0 auto;
+  border: 1px solid #283141;
+  border-radius: 10px;
+  background: #151c26;
+  overflow: hidden;
+}
+
+.tab-item.active {
+  border-color: rgba(139, 233, 255, 0.7);
+  background: rgba(139, 233, 255, 0.12);
+}
+
+.tab-select {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: #b8c3d6;
+  padding: 8px 12px;
+  font: 650 12.5px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tab-item.active .tab-select {
+  color: #e6f7ff;
+}
+
+.tab-select:hover {
+  color: #ffffff;
+}
+
+.tab-close {
+  appearance: none;
+  border: 0;
+  border-left: 1px solid rgba(255, 255, 255, 0.08);
+  background: transparent;
+  color: var(--muted);
+  width: 30px;
+  padding: 8px 6px;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.tab-close:hover:not(:disabled) {
+  color: #ff9f98;
+  background: rgba(255, 123, 114, 0.1);
+}
+
+.tab-close:disabled {
+  opacity: 0.32;
+  cursor: not-allowed;
+}
+
+.tab-add-btn {
+  flex: 0 0 auto;
+  padding: 7px 11px;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.tab-memory {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tab-memory.over {
+  color: #ffb4ab;
+}
+
+.tab-select:focus-visible,
+.tab-close:focus-visible,
+.tab-add-btn:focus-visible {
+  outline: 2px solid #8be9fd;
+  outline-offset: 2px;
+}
+
 .workspace-bar {
   display: flex;
   align-items: center;
@@ -1049,6 +1158,17 @@ input[type="color"]:focus-visible {
   background: rgba(255, 122, 89, 0.2);
 }
 
+.icon-btn-text {
+  border-color: rgba(116, 160, 255, 0.38);
+  background: rgba(116, 160, 255, 0.12);
+  color: #c7ddff;
+}
+
+.icon-btn-text:hover {
+  border-color: rgba(116, 160, 255, 0.64);
+  background: rgba(116, 160, 255, 0.2);
+}
+
 .layer-list {
   display: flex;
   flex-direction: column;
@@ -1141,6 +1261,59 @@ input[type="color"]:focus-visible {
   flex-wrap: wrap;
   gap: 6px;
   min-width: 0;
+}
+
+.layer-kind-badge {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid rgba(116, 160, 255, 0.4);
+  border-radius: 5px;
+  background: rgba(116, 160, 255, 0.12);
+  color: #c7ddff;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.layer-order-controls {
+  display: flex;
+  gap: 3px;
+  flex: none;
+}
+
+.layer-order-btn {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid #2b3446;
+  border-radius: 6px;
+  background: #121922;
+  color: #93a2b8;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.layer-order-btn:hover {
+  border-color: #3a475f;
+  background: #1a2330;
+  color: #eef3fb;
+}
+
+.layer-order-btn:disabled {
+  opacity: 0.28;
+  cursor: not-allowed;
+  background: #121922;
+  border-color: #2b3446;
+  color: #93a2b8;
+}
+
+.layer-order-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .layer-name {
@@ -1336,6 +1509,139 @@ input[type="color"]:focus-visible {
 .layer-foot-note {
   font-size: 10.5px;
   color: var(--dim);
+}
+
+/* ---------- SVG-equivalent text layer controls ---------- */
+
+.text-controls {
+  margin-bottom: 12px;
+  padding: 12px;
+  border: 1px solid rgba(116, 160, 255, 0.3);
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(116, 160, 255, 0.08), rgba(12, 18, 27, 0.8));
+}
+
+.text-controls[hidden] {
+  display: none;
+}
+
+.text-controls-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 9px;
+}
+
+.text-controls-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #c7ddff;
+}
+
+.text-controls-layer {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.text-position-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.text-style-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.text-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.text-field-wide {
+  grid-column: 1 / -1;
+}
+
+.text-field-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.text-field-label output {
+  font-size: 10.5px;
+  color: #c7ddff;
+  font-variant-numeric: tabular-nums;
+}
+
+.text-field input,
+.text-field select,
+.text-field textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 7px;
+  border: 1px solid #2c3547;
+  border-radius: 7px;
+  background: var(--field);
+  color: var(--text);
+  font-size: 11.5px;
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.text-field textarea {
+  resize: vertical;
+  min-height: 48px;
+  line-height: 1.4;
+}
+
+.text-field input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.text-field input[type="range"] {
+  height: 4px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  accent-color: var(--accent);
+}
+
+.text-field input:focus,
+.text-field select:focus,
+.text-field textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(255, 122, 89, 0.12);
+}
+
+.text-help {
+  margin: 9px 0 0;
+  padding: 7px 8px;
+  border: 1px solid #263042;
+  border-radius: 8px;
+  background: #121823;
+  color: #a8b6ca;
+  font-size: 10.5px;
+  line-height: 1.45;
 }
 
 /* ---------- Toast ---------- */

@@ -6,4 +6,4 @@
 
 import { mountStudio } from './app.js';
 
-mountStudio({ root: document, host: document });
+mountStudio({ root: document, host: document, tabs: true });

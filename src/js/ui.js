@@ -29,6 +29,19 @@ import {
 import {
   clampEditingRotation,
 } from './view-rotation.js';
+import {
+  DEFAULT_TEXT_STYLE,
+  MAX_TEXT_CONTENT_LENGTH,
+  normalizeTextStyle,
+  MIN_TEXT_FONT_SIZE,
+  MAX_TEXT_FONT_SIZE,
+  MIN_TEXT_STROKE_WIDTH,
+  MAX_TEXT_STROKE_WIDTH,
+  MIN_TEXT_LETTER_SPACING,
+  MAX_TEXT_LETTER_SPACING,
+  MIN_TEXT_LINE_HEIGHT,
+  MAX_TEXT_LINE_HEIGHT,
+} from './svg-text.js';
 
 const EYE_VISIBLE_SVG = `
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -85,6 +98,7 @@ export class StudioUI {
     this._pendingCanvas = null;
     this._opacityBefore = new Map();
     this._fixedColorBefore = new Map();
+    this._textBefore = null;
     this._toastTimer = null;
 
     this.elements = {
@@ -123,8 +137,35 @@ export class StudioUI {
       resetEditingRotationBtn: byId(this.root, 'reset-editing-rotation-btn'),
       layerCount: byId(this.root, 'layer-count'),
       addLayerBtn: byId(this.root, 'add-layer-btn'),
+      addTextLayerBtn: byId(this.root, 'add-text-layer-btn'),
       clearLayerBtn: byId(this.root, 'clear-layer-btn'),
       layerList: byId(this.root, 'layer-list'),
+      textControls: byId(this.root, 'text-controls'),
+      textActiveName: byId(this.root, 'text-active-name'),
+      textContent: byId(this.root, 'text-content'),
+      textX: byId(this.root, 'text-x'),
+      textY: byId(this.root, 'text-y'),
+      textFontFamily: byId(this.root, 'text-font-family'),
+      textFontSize: byId(this.root, 'text-font-size'),
+      textFontWeight: byId(this.root, 'text-font-weight'),
+      textFontStyle: byId(this.root, 'text-font-style'),
+      textFill: byId(this.root, 'text-fill'),
+      textStrokeEnabled: byId(this.root, 'text-stroke-enabled'),
+      textStroke: byId(this.root, 'text-stroke'),
+      textStrokeWidth: byId(this.root, 'text-stroke-width'),
+      textStrokeLineJoin: byId(this.root, 'text-stroke-linejoin'),
+      textStrokeLineCap: byId(this.root, 'text-stroke-linecap'),
+      textLetterSpacing: byId(this.root, 'text-letter-spacing'),
+      textLineHeight: byId(this.root, 'text-line-height'),
+      textDecoration: byId(this.root, 'text-decoration'),
+      textAnchor: byId(this.root, 'text-anchor'),
+      textBaseline: byId(this.root, 'text-baseline'),
+      textOpacity: byId(this.root, 'text-opacity'),
+      textOpacityOutput: byId(this.root, 'text-opacity-output'),
+      tabBar: byId(this.root, 'tab-bar'),
+      tabList: byId(this.root, 'tab-list'),
+      tabAddBtn: byId(this.root, 'tab-add-btn'),
+      tabMemory: byId(this.root, 'tab-memory'),
       toast: byId(this.root, 'toast'),
       dialog: byId(this.root, 'new-canvas-dialog'),
       dialogDescription: byId(this.root, 'dialog-description'),
@@ -246,10 +287,79 @@ export class StudioUI {
 
   refreshAll() {
     this.refreshDocumentMeta();
+    this.refreshTabs();
     this.refreshPalette();
     this.refreshTools();
     this.refreshLayers();
     this.refreshHistory();
+  }
+
+  /** Clear per-document transient snapshots when active tab/layer IDs change. */
+  resetTransientState() {
+    this._opacityBefore.clear();
+    this._fixedColorBefore.clear();
+    this._textBefore = null;
+    this._pendingCanvas = null;
+  }
+
+  /**
+   * Render the standalone tab strip. The bar stays hidden for library embeddings,
+   * where tabs are intentionally ignored.
+   */
+  refreshTabs() {
+    const info = this.callbacks.getTabsInfo?.();
+    const e = this.elements;
+
+    if (!info?.enabled || info.tabs.length === 0) {
+      e.tabBar.hidden = true;
+      e.tabList.replaceChildren();
+      e.tabMemory.textContent = '';
+      e.tabAddBtn.disabled = true;
+      return;
+    }
+
+    e.tabBar.hidden = false;
+    e.tabList.replaceChildren();
+
+    const fragment = document.createDocumentFragment();
+    const closeDisabled = info.tabs.length <= 1;
+
+    for (const tab of info.tabs) {
+      const item = document.createElement('div');
+      item.className = 'tab-item';
+      item.dataset.tabId = tab.id;
+      item.classList.toggle('active', tab.active);
+
+      const select = document.createElement('button');
+      select.type = 'button';
+      select.className = 'tab-select';
+      select.setAttribute('role', 'tab');
+      select.setAttribute('aria-selected', tab.active ? 'true' : 'false');
+      select.textContent = tab.title;
+      select.title = tab.title;
+
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.className = 'tab-close';
+      close.dataset.tabClose = tab.id;
+      close.setAttribute('aria-label', `${tab.title} を閉じる`);
+      close.title = 'タブを閉じる';
+      close.textContent = '×';
+      close.disabled = closeDisabled;
+
+      item.append(select, close);
+      fragment.append(item);
+    }
+
+    e.tabList.append(fragment);
+
+    const mb = info.estimatedBytes / (1024 * 1024);
+    e.tabMemory.textContent =
+      `${info.tabs.length}/${info.maxTabs} タブ・画像キャッシュ目安 ${mb.toFixed(1)} MB`;
+    e.tabMemory.classList.toggle('over', info.estimatedBytes > info.maxBytes);
+    e.tabMemory.title = `上限目安 ${info.maxBytes / (1024 * 1024)} MB`;
+    e.tabAddBtn.disabled =
+      info.tabs.length >= info.maxTabs || info.estimatedBytes > info.maxBytes;
   }
 
   refreshHistory() {
@@ -400,6 +510,13 @@ export class StudioUI {
     const activeLayer = this.layerManager.getActiveLayer();
     const rule = this.elements.strokeRule;
 
+    if (activeLayer?.kind === 'text') {
+      rule.textContent =
+        'テキストレイヤー: キャンバスをドラッグして文字を移動（ブラシ/消しゴム描画と範囲選択は不可）';
+      rule.classList.remove('locked');
+      return;
+    }
+
     if (activeLayer?.strokeColorLocked) {
       rule.textContent =
         `描画色: ${activeLayer.name} の固定色 ${activeLayer.fixedColor.toUpperCase()}`;
@@ -470,7 +587,46 @@ export class StudioUI {
       nameInput.title = 'クリックして名前を編集';
       nameRow.append(nameInput);
 
-      const colorLockLabel = document.createElement('label');
+      if (layer.kind === 'text') {
+        const kindBadge = document.createElement('span');
+        kindBadge.className = 'layer-kind-badge';
+        kindBadge.textContent = 'テキスト';
+        kindBadge.title = 'SVGモデルを保持するテキストレイヤー';
+        nameRow.append(kindBadge);
+      }
+
+      const layerIndex = this.layerManager.getLayerIndex(layer.id);
+      const orderControls = document.createElement('div');
+      orderControls.className = 'layer-order-controls';
+      const moveUpBtn = document.createElement('button');
+      moveUpBtn.type = 'button';
+      moveUpBtn.className = 'layer-order-btn';
+      moveUpBtn.dataset.layerAction = 'move-up';
+      moveUpBtn.dataset.layerId = layer.id;
+      moveUpBtn.textContent = '↑';
+      moveUpBtn.disabled = layerIndex >= layers.length - 1;
+      moveUpBtn.title = '上へ移動（前面へ）';
+      moveUpBtn.setAttribute(
+        'aria-label',
+        moveUpBtn.disabled ? `${layer.name} は最前面です` : `${layer.name} を上へ移動`,
+      );
+      const moveDownBtn = document.createElement('button');
+      moveDownBtn.type = 'button';
+      moveDownBtn.className = 'layer-order-btn';
+      moveDownBtn.dataset.layerAction = 'move-down';
+      moveDownBtn.dataset.layerId = layer.id;
+      moveDownBtn.textContent = '↓';
+      moveDownBtn.disabled = layerIndex <= 0;
+      moveDownBtn.title = '下へ移動（背面へ）';
+      moveDownBtn.setAttribute(
+        'aria-label',
+        moveDownBtn.disabled ? `${layer.name} は最背面です` : `${layer.name} を下へ移動`,
+      );
+      orderControls.append(moveUpBtn, moveDownBtn);
+      nameRow.append(orderControls);
+
+      if (layer.kind === 'paint') {
+        const colorLockLabel = document.createElement('label');
       colorLockLabel.className = 'layer-color-lock';
       if (layer.strokeColorLocked) colorLockLabel.classList.add('locked');
       colorLockLabel.title = 'このレイヤーのストローク色を固定色にする';
@@ -492,6 +648,7 @@ export class StudioUI {
       fixedColorInput.title = `${layer.name} の固定色`;
       fixedColorInput.setAttribute('aria-label', `${layer.name} の固定色`);
       nameRow.append(fixedColorInput);
+      }
       info.append(nameRow);
 
       const opacityRow = document.createElement('div');
@@ -562,6 +719,180 @@ export class StudioUI {
     this.elements.layerCount.textContent = String(layers.length);
     const activeLayer = this.layerManager.getActiveLayer();
     this.elements.activeLayerPill.textContent = activeLayer?.name ?? '—';
+    this.refreshTextControls();
+  }
+
+  /**
+   * Populate and show the SVG-equivalent text controls only when a text layer
+   * is active. Paint layers keep the controls hidden.
+   */
+  refreshTextControls() {
+    const e = this.elements;
+    const active = this.layerManager.getActiveLayer();
+    const isText = active?.kind === 'text';
+    e.textControls.hidden = !isText;
+    if (!isText) {
+      this._textBefore = null;
+      return;
+    }
+
+    const model = active.text ?? {
+      content: '',
+      x: Math.round(this.layerManager.width / 2),
+      y: Math.round(this.layerManager.height / 2),
+      style: { ...DEFAULT_TEXT_STYLE },
+    };
+    const style = model.style ?? { ...DEFAULT_TEXT_STYLE };
+    const width = this.layerManager.width;
+    const height = this.layerManager.height;
+
+    e.textActiveName.textContent = active.name;
+    e.textContent.value = model.content ?? '';
+    e.textX.min = '0';
+    e.textX.max = String(width);
+    e.textX.value = String(model.x ?? Math.round(width / 2));
+    e.textY.min = '0';
+    e.textY.max = String(height);
+    e.textY.value = String(model.y ?? Math.round(height / 2));
+
+    e.textFontFamily.value = style.fontFamily ?? DEFAULT_TEXT_STYLE.fontFamily;
+    e.textFontSize.max = String(MAX_TEXT_FONT_SIZE);
+    e.textFontSize.value = String(style.fontSize ?? DEFAULT_TEXT_STYLE.fontSize);
+    e.textFontWeight.value = String(style.fontWeight ?? DEFAULT_TEXT_STYLE.fontWeight);
+    e.textFontStyle.value = style.fontStyle === 'italic' ? 'italic' : 'normal';
+    e.textFill.value = style.fill ?? DEFAULT_TEXT_STYLE.fill;
+
+    e.textStrokeEnabled.checked = Boolean(style.stroke);
+    e.textStroke.value = style.stroke ?? '#111827';
+    e.textStrokeWidth.max = String(MAX_TEXT_STROKE_WIDTH);
+    e.textStrokeWidth.value = String(style.strokeWidth ?? DEFAULT_TEXT_STYLE.strokeWidth);
+    e.textStrokeLineJoin.value = style.strokeLineJoin ?? 'miter';
+    e.textStrokeLineCap.value = style.strokeLineCap ?? 'butt';
+
+    e.textLetterSpacing.min = String(MIN_TEXT_LETTER_SPACING);
+    e.textLetterSpacing.max = String(MAX_TEXT_LETTER_SPACING);
+    e.textLetterSpacing.value = String(style.letterSpacing ?? 0);
+    e.textLineHeight.min = String(MIN_TEXT_LINE_HEIGHT);
+    e.textLineHeight.max = String(MAX_TEXT_LINE_HEIGHT);
+    e.textLineHeight.value = String(style.lineHeight ?? DEFAULT_TEXT_STYLE.lineHeight);
+
+    e.textDecoration.value = style.textDecoration ?? 'none';
+    e.textAnchor.value = anchorToUiValue(style.textAnchor ?? 'middle');
+    e.textBaseline.value = style.dominantBaseline ?? 'alphabetic';
+
+    const opacityPercent = Math.round((style.opacity ?? 1) * 100);
+    e.textOpacity.value = String(opacityPercent);
+    e.textOpacityOutput.textContent = `${opacityPercent}%`;
+  }
+
+  _ensureTextSnapshot(layer) {
+    if (!this._textBefore || this._textBefore.layerId !== layer.id) {
+      this._textBefore = {
+        layerId: layer.id,
+        snapshot: layer.getTextSnapshot(),
+      };
+    }
+  }
+
+  _readTextStyleFromControls(layer) {
+    const e = this.elements;
+    const currentStyle = layer.text?.style ?? { ...DEFAULT_TEXT_STYLE };
+    return normalizeTextStyle({
+      fontFamily: e.textFontFamily.value,
+      fontSize: e.textFontSize.value,
+      fontWeight: e.textFontWeight.value,
+      fontStyle: e.textFontStyle.value,
+      fill: e.textFill.value,
+      stroke: e.textStrokeEnabled.checked ? e.textStroke.value : null,
+      strokeWidth: e.textStrokeWidth.value,
+      strokeLineJoin: e.textStrokeLineJoin.value,
+      strokeLineCap: e.textStrokeLineCap.value,
+      letterSpacing: e.textLetterSpacing.value,
+      lineHeight: e.textLineHeight.value,
+      opacity: Number(e.textOpacity.value) / 100,
+      textDecoration: e.textDecoration.value,
+      textAnchor: anchorToSvgValue(e.textAnchor.value),
+      dominantBaseline: e.textBaseline.value,
+    }, currentStyle);
+  }
+
+  _handleTextInput(event) {
+    const layer = this.layerManager.getActiveLayer();
+    if (!layer || layer.kind !== 'text') return;
+
+    const target = event.target;
+    if (!target || target.nodeType !== 1) return;
+
+    this._ensureTextSnapshot(layer);
+    const e = this.elements;
+
+    if (target === e.textContent) {
+      this.layerManager.setTextContent(
+        layer.id,
+        target.value.slice(0, MAX_TEXT_CONTENT_LENGTH),
+      );
+      if (target.value.length > MAX_TEXT_CONTENT_LENGTH) {
+        target.value = target.value.slice(0, MAX_TEXT_CONTENT_LENGTH);
+      }
+    } else if (target === e.textX) {
+      const nextX = clampTextPosition(target.value, this.layerManager.width, layer.text?.x ?? 0);
+      this.layerManager.setTextPosition(layer.id, nextX, layer.text?.y ?? 0);
+    } else if (target === e.textY) {
+      const nextY = clampTextPosition(target.value, this.layerManager.height, layer.text?.y ?? 0);
+      this.layerManager.setTextPosition(layer.id, layer.text?.x ?? 0, nextY);
+    } else {
+      const style = this._readTextStyleFromControls(layer);
+      this.layerManager.setTextStyle(layer.id, style);
+      if (target === e.textOpacity) {
+        e.textOpacityOutput.textContent = `${Math.round(Number(target.value))}%`;
+      }
+    }
+
+    this.renderer.requestComposite();
+    this._refreshActiveThumbnail(layer);
+  }
+
+  _handleTextChange(event) {
+    const layer = this.layerManager.getActiveLayer();
+    if (!layer || layer.kind !== 'text') return;
+
+    // Some controls (checkbox/select/color) may emit change without input;
+    // applying live first ensures the SVG model reflects the final value.
+    this._handleTextInput(event);
+
+    const before = this._textBefore?.snapshot ?? null;
+    const after = layer.getTextSnapshot();
+    this._textBefore = null;
+    if (!before || JSON.stringify(before) === JSON.stringify(after)) return;
+
+    this._applyCommand({
+      label: `テキストを変更: ${layer.name}`,
+      redo: () => {
+        this.layerManager.setText(layer.id, after);
+        this.renderer.requestComposite();
+      },
+      undo: () => {
+        this.layerManager.setText(layer.id, before);
+        this.renderer.requestComposite();
+      },
+    });
+  }
+
+  _refreshActiveThumbnail(layer) {
+    const thumbnail = this.elements.layerList.querySelector('.layer-row.active .layer-thumb');
+    if (thumbnail) LayerManager.drawThumbnail(layer, thumbnail);
+  }
+
+  /** Update X/Y fields live while a text drag is in progress. */
+  updateTextPositionFields(position) {
+    const layer = this.layerManager.getLayer(position.layerId);
+    if (!layer || layer.kind !== 'text') return;
+    if (position.layerId !== this.layerManager.activeLayerId) return;
+
+    const e = this.elements;
+    e.textX.value = String(position.x);
+    e.textY.value = String(position.y);
+    this._refreshActiveThumbnail(layer);
   }
 
   showToast(message, { error = false } = {}) {
@@ -586,6 +917,23 @@ export class StudioUI {
 
     // Header: canvas size and export
     e.newCanvasBtn.addEventListener('click', () => this.requestNewCanvas());
+
+    // Standalone image tabs. The bar is hidden by refreshTabs in embeddings.
+    e.tabAddBtn.addEventListener('click', () => this.callbacks.tabAdd?.());
+    e.tabList.addEventListener('click', (event) => {
+      const item = event.target.closest('.tab-item');
+      if (!item) return;
+
+      const close = event.target.closest('.tab-close');
+      if (close) {
+        if (close.disabled) return;
+        this.callbacks.tabClose?.(item.dataset.tabId);
+        return;
+      }
+
+      const select = event.target.closest('.tab-select');
+      if (select) this.callbacks.tabSelect?.(item.dataset.tabId);
+    });
 
     for (const input of [e.canvasWidth, e.canvasHeight]) {
       input.addEventListener('keydown', (event) => {
@@ -692,6 +1040,7 @@ export class StudioUI {
 
     // Layers
     e.addLayerBtn.addEventListener('click', () => this._addLayer());
+    e.addTextLayerBtn.addEventListener('click', () => this._addTextLayer());
     e.clearLayerBtn.addEventListener('click', () => this._clearActiveLayer());
 
     e.layerList.addEventListener('click', (event) => this._handleLayerClick(event));
@@ -699,6 +1048,11 @@ export class StudioUI {
     e.layerList.addEventListener('pointerdown', (event) => this._handleLayerPointerDown(event));
     e.layerList.addEventListener('input', (event) => this._handleLayerInput(event));
     e.layerList.addEventListener('change', (event) => this._handleLayerChange(event));
+
+    // Text layer controls: input updates the SVG model live; change commits
+    // one history command for the edit so UNDO/REDO restores the full text state.
+    e.textControls.addEventListener('input', (event) => this._handleTextInput(event));
+    e.textControls.addEventListener('change', (event) => this._handleTextChange(event));
 
     // New-canvas dialog
     e.dialogCancel.addEventListener('click', () => this.elements.dialog.close());
@@ -790,6 +1144,7 @@ export class StudioUI {
     this.elements.activeLayerPill.textContent = active?.name ?? '—';
     this.renderer.requestComposite();
     this.refreshTools();
+    this.refreshTextControls();
   }
 
   _handleLayerClick(event) {
@@ -815,6 +1170,21 @@ export class StudioUI {
       if (actionName === 'delete') {
         if (action.disabled) return;
         this._deleteLayer(id);
+        return;
+      }
+
+      if (actionName === 'move-up' || actionName === 'move-down') {
+        if (action.disabled) return;
+        const fromIndex = this.layerManager.getLayerIndex(id);
+        if (fromIndex < 0) return;
+        const targetIndex = actionName === 'move-up' ? fromIndex + 1 : fromIndex - 1;
+        if (targetIndex < 0 || targetIndex >= this.layerManager.layers.length) return;
+
+        this._applyCommand({
+          label: `レイヤーを${actionName === 'move-up' ? '上' : '下'}へ移動: ${layer.name}`,
+          redo: () => this.layerManager.moveLayerToIndex(id, targetIndex),
+          undo: () => this.layerManager.moveLayerToIndex(id, fromIndex),
+        });
         return;
       }
 
@@ -1021,6 +1391,30 @@ export class StudioUI {
     });
   }
 
+  _addTextLayer() {
+    const activeBefore = this.layerManager.activeLayerId;
+    const activeIndex = this.layerManager.getActiveIndex();
+    const insertIndex = activeIndex >= 0
+      ? activeIndex + 1
+      : this.layerManager.layers.length;
+
+    const layer = this.layerManager.createTextLayer();
+
+    this._applyCommand({
+      label: `テキストレイヤーを追加: ${layer.name}`,
+      redo: () => {
+        this.layerManager.insertLayer(layer, insertIndex);
+        this.layerManager.selectLayer(layer.id);
+      },
+      undo: () => {
+        this.layerManager.removeLayer(layer.id);
+        if (activeBefore && this.layerManager.getLayer(activeBefore)) {
+          this.layerManager.selectLayer(activeBefore);
+        }
+      },
+    });
+  }
+
   _addLayer() {
     const activeBefore = this.layerManager.activeLayerId;
     const activeIndex = this.layerManager.getActiveIndex();
@@ -1087,11 +1481,17 @@ export class StudioUI {
       this.layerManager.width,
       this.layerManager.height,
     );
+    const textSnapshot = layer.kind === 'text' ? layer.getTextSnapshot() : null;
 
     this._applyCommand({
-      label: `レイヤーを消去: ${layer.name}`,
+      label: layer.kind === 'text'
+        ? `テキストレイヤーを消去: ${layer.name}`
+        : `レイヤーを消去: ${layer.name}`,
       redo: () => this.layerManager.clearLayer(layer.id),
-      undo: () => layer.ctx.putImageData(snapshot, 0, 0),
+      undo: () => {
+        layer.ctx.putImageData(snapshot, 0, 0);
+        if (textSnapshot) this.layerManager.setText(layer.id, textSnapshot);
+      },
     });
   }
 }
@@ -1113,6 +1513,25 @@ function clampBrushSize(value) {
     MIN_BRUSH_SIZE,
     Math.min(MAX_BRUSH_SIZE, Math.round(numeric)),
   );
+}
+
+function clampTextPosition(value, maximum, fallback) {
+  if (value === '' || value === null || value === undefined) return fallback;
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return fallback;
+  return Math.round(Math.max(0, Math.min(maximum, numeric)));
+}
+
+function anchorToUiValue(svgAnchor) {
+  if (svgAnchor === 'start') return 'left';
+  if (svgAnchor === 'end') return 'right';
+  return 'center';
+}
+
+function anchorToSvgValue(uiAnchor) {
+  if (uiAnchor === 'left') return 'start';
+  if (uiAnchor === 'right') return 'end';
+  return 'middle';
 }
 
 function clampOpacityPercent(value) {

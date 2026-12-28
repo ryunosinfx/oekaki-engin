@@ -98,6 +98,14 @@ export class SelectionEngine {
     const layer = layerId ? this.layerManager.getLayer(layerId) : null;
     if (!layer) return;
 
+    if (layer.kind === 'text') {
+      this.onMessage?.(
+        'テキストレイヤーでは範囲選択できません。描画レイヤーを選択してください。',
+        { error: true },
+      );
+      return;
+    }
+
     this._pointerId = event.pointerId;
     this._layerId = layer.id;
     this._points = [this._toPoint(event)];
@@ -182,6 +190,15 @@ export class SelectionEngine {
   _selectByColor(threshold, seed) {
     const layerId = this.layerManager.activeLayerId;
     if (!layerId) return;
+
+    const activeLayer = this.layerManager.getLayer(layerId);
+    if (activeLayer?.kind === 'text') {
+      this.onMessage?.(
+        'テキストレイヤーでは範囲選択できません。描画レイヤーを選択してください。',
+        { error: true },
+      );
+      return;
+    }
 
     const geometry = this.canvas.getBoundingClientRect();
     if (geometry.width <= 0 || geometry.height <= 0) return;

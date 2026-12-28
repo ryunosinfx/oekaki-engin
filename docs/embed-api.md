@@ -60,7 +60,7 @@ Canvas Studio は、別プロダクトのページにディレクトリごと追
 | `container` | 必須 | 対象の `HTMLElement` またはそれを解決するCSSセレクター。描画UIはこの要素の内部（open shadow root）に構築されます。 |
 | `imageSize` | 任意 | キャンバス画像の解像度 `{ width, height }`。整数1〜4096 px。省略時は `1024 × 1024 px`。 |
 | `widgetSize` | 任意 | 画面内の表示領域 `{ width, height }`。正の数値（px）。指定時はコンテナの inline `width` / `height` を設定します。省略時はコンテナの既存CSSサイズを使用します。 |
-| `profile` | 任意 | 初期レイヤー、合成モード、固定色、パレット、色、線幅、色範囲の境界線、ツールを定義するオブジェクト。省略時は通常の初期状態です。 |
+| `profile` | 任意 | 初期レイヤー（描画／テキスト種別、合成モード、固定色、不透明度、テキストのSVG相当モデル）、パレット、色、線幅、色範囲の境界線、ツールを定義するオブジェクト。省略時は通常の初期状態です。 |
 
 `widgetSize` はUIの表示サイズ、`imageSize` はPNG/RGBAの実画素サイズです。コンテナには高さが必要です。`widgetSize` を渡さない場合は、ホストCSSで対象 `div` の幅・高さを設定してください。
 
@@ -79,6 +79,35 @@ Canvas Studio は、別プロダクトのページにディレクトリごと追
 | `opacity` | `1` | 0〜1。UIでは不透明度（0〜100%）と、その補数である透明度（100% − 不透明度）を表示し、サムネイルにも不透明度を反映。 |
 | `visible` | `true` | 初期表示状態。 |
 | `fill` | 最下層は `#ffffff`、それ以外は透明 | 初期塗り色。明示的に `fill: null` を渡すと透明な最下層を作れます。 |
+| `kind` | `paint` | `paint`（描画レイヤー）または `text`（SVG相当のテキストレイヤー）。テキストレイヤーはブラシ／消しゴム描画と範囲選択の対象にならず、キャンバスドラッグで文字を移動できます。 |
+| `text` | 省略時は空の中央配置テキスト | `kind: 'text'` のときのSVG相当モデル。`content`、`x`、`y`、`style` を持ちます。描画レイヤーに `text` を渡すとエラーになります。 |
+
+### テキストレイヤーの `text` とCSS/SVGスタイル
+
+`text` は `kind: 'text'` のレイヤーで使います。文字モデルはSVGマークアップ（`<svg>` / `<text>` / 複数行の `<tspan>`）として保持され、表示・PNG／RGBA書き出し時にCanvasへラスタライズされて他のレイヤーへ統合されます。SVGモデル自体は画素に置き換えられません。
+
+| 項目 | 既定値 | 内容 |
+| --- | --- | --- |
+| `content` | `''` | 最大2000文字の文字列。改行は複数行の `<tspan>` に変換されます。 |
+| `x` | 画像幅の中央（整数） | 0〜画像幅。SVGのテキスト基準X。 |
+| `y` | 画像高の中央（整数） | 0〜画像高。SVGのテキスト基準Y。 |
+| `style.fontFamily` | `'sans-serif'` | CSS font-family文字列（最大120文字、`;`・`{}`・`<`・`>`は拒否）。 |
+| `style.fontSize` | `48` | 8〜1024 px。 |
+| `style.fontWeight` | `600` | 100〜900の数値、または `normal` / `bold`（`normal`→400、`bold`→700）。 |
+| `style.fontStyle` | `'normal'` | `normal` または `italic`。 |
+| `style.fill` | `'#111827'` | CSS hex color。文字の塗り色。 |
+| `style.stroke` | `null` | CSS hex color、`'none'`、`null`。縁取り色。 |
+| `style.strokeWidth` | `2` | 0〜64 px。縁取り幅。`stroke` がnull／noneまたは幅0では縁取りなし。 |
+| `style.strokeLineJoin` | `'miter'` | `miter` / `round` / `bevel`。 |
+| `style.strokeLineCap` | `'butt'` | `butt` / `round` / `square`。 |
+| `style.letterSpacing` | `0` | −50〜100 px。 |
+| `style.lineHeight` | `1.3` | 0.5〜3倍。SVGの複数行では `<tspan>` の `dy`（fontSize × lineHeight）として表現します。 |
+| `style.opacity` | `1` | 0〜1。文字自体の不透明度（レイヤーの不透明度とは独立）。 |
+| `style.textDecoration` | `'none'` | `none` / `underline` / `line-through` / `underline line-through`。 |
+| `style.textAnchor` | `'middle'` | `start` / `middle` / `end`。UIでは左揃え／中央揃え／右揃えとして表示します。 |
+| `style.dominantBaseline` | `'alphabetic'` | `alphabetic` / `middle` / `top` / `bottom` / `hanging`。 |
+
+背景色、枠線、余白、影などSVGテキストで表現できないCSSは保持しません。SVGマークアップには対応するCSSプロパティが `style` 属性として、`text-anchor` / `dominant-baseline` はSVG属性として出力されます。
 
 ### その他のプロファイル項目
 
@@ -101,14 +130,14 @@ Canvas Studio は、別プロダクトのページにディレクトリごと追
 | `shadowRoot` | `ShadowRoot` | ウィジェットの open shadow root。 |
 | `exportPNG()` | `Promise<Uint8Array>` | 表示中のレイヤーを合成モード込みで合成した PNG バイト。PNG署名・幅・高さを含む実際のPNGデータ。`canvas.toBlob()` が非同期のため Promise。 |
 | `exportRGBA()` | `Uint8Array` | 生のRGBA画素を同期返却。左上画素から行優先、1画素4バイト（R, G, B, A）、全長は `width × height × 4`。 |
-| `getProfile()` | object | 現在の状態のスナップショット。画像サイズ、各レイヤーの名前・合成モード・固定色設定、選択レイヤー番号、パレット、選択色、線幅、境界線、ツールを含む。 |
+| `getProfile()` | object | 現在の状態のスナップショット。画像サイズ、各レイヤーの名前・`kind`・合成モード・固定色設定・不透明度・表示状態、テキストレイヤーの `text` モデルとシリアライズ済みSVG `svg` マークアップ、選択レイヤー番号、パレット、選択色、線幅、境界線、ツールを含む。 |
 | `destroy()` | `void` | 入力リスナー・タイマーを除去し、shadow root の内容を消去し、`widgetSize` で変更したコンテナ inline サイズを復元します。 |
 
 `exportPNG()` と `exportRGBA()` のどちらも `Uint8Array`（TypedArray）を返しますが、内容は異なります。
 
 - `exportPNG()` は**エンコード済みPNGバイト**です。PNGとして保存・アップロードする場合はそのまま `Blob` やHTTP body に渡せます。
 - `exportRGBA()` は**圧縮されていない画素配列**です。PNG署名ではないため、画像ファイルとして保存するにはPNGエンコードが必要です。
-- どちらも表示用キャンバス上のプレビューや選択範囲の着色・境界線オーバーレイを含みません。非表示レイヤーは含まれず、各レイヤーの合成モード（そのまま／乗算／減算）、不透明度・透明度、固定色設定は反映されます。
+- どちらも表示用キャンバス上のプレビューや選択範囲の着色・境界線オーバーレイを含みません。非表示レイヤーは含まれず、各レイヤーの合成モード（そのまま／乗算／減算）、不透明度・透明度、固定色設定は反映されます。テキストレイヤーのSVGモデルは書き出し時にラスタライズされ、レイヤーの上下関係と合成モードに従って統合されます。
 - 選択画像の回転はレイヤーの画素を変更するため、確定済みの内容としてPNG／RGBAに反映されます。編集領域の一時回転は表示とポインター入力座標だけの一時的な変更であり、書き出し画像には含まれません。
 
 ## 埋め込み時の挙動
@@ -118,6 +147,7 @@ Canvas Studio は、別プロダクトのページにディレクトリごと追
 - **独立した複数インスタンス**: 別々のコンテナに複数ウィジェットを構築できます。各インスタンスは独自のキャンバス、レイヤー、履歴、ID解決、キーボードショートカットを持ちます。1つのコンテナで同時に複数のウィジェットは構築できません。
 - **キーボード**: `Ctrl/⌘ + Z`、`Ctrl/⌘ + Shift + Z`、`Ctrl + Y` はウィジェット内部の入力にだけ作用します。テキスト入力中はブラウザ標準の編集UNDO/REDOが優先されます。
 - **再利用**: `destroy()` 後、同じコンテナを再び渡せます（このAPIが作成したshadow rootを再利用します）。ホスト側が独自にshadow rootを付けているコンテナは使用できません。
+- **画像タブは無効**: `createCanvasStudio` は `mountStudio` に `tabs: false` を渡すため、ライブラリとしての呼び出しでは画像タブ機能を無視します。共有UIマークアップにはタブバー要素が含まれますが hidden のままで、タブ項目・追加操作は表示されません。埋め込みコントローラーは従来どおり1つのキャンバス／レイヤー／履歴だけを扱います。
 - **新規キャンバス**: ウィジェット内の「新しいキャンバスを作成」は既存アプリと同じく履歴を消去し、白背景1枚の通常状態へ戻します。`profile` は構築時の初期構成であり、新規作成時に再適用されません。
 
 ## 入力エラー
@@ -132,6 +162,8 @@ Canvas Studio は、別プロダクトのページにディレクトリごと追
 - `strokeColorLocked` / `visible` がbooleanでない
 - `fixedColor` / `fill` / palette / color がhex colorにならない
 - `opacity` が0〜1でない
+- `kind` が `paint` / `text` でない、または描画レイヤーに `text` が渡されている
+- テキストの `content` が文字列でない／2000文字超、`x` / `y` が画像範囲外、`fontSize` / `fontWeight` / `strokeWidth` / `letterSpacing` / `lineHeight` / `opacity` などのCSS/SVGスタイル値が範囲外
 - `activeLayer` の番号・名前が存在しない
 - `brushSize` / `colorBoundary` が範囲外
 - `tool` が許可された4種でない
@@ -139,14 +171,16 @@ Canvas Studio は、別プロダクトのページにディレクトリごと追
 
 ## モジュール構成との関係
 
-`widget-api.js` は既存の `app.js`、`profile.js`、`ui.js`、`exporter.js` などの再利用可能なESMモジュールをそのまま呼び出します。standaloneページは `bootstrap.js` から `mountStudio` を呼び、埋め込みは `widget-api.js` が shadow root を用意して同じ `mountStudio` を呼びます。描画・レイヤー・合成・選択・履歴のロジックを埋め込み用に複製していません。
+`widget-api.js` は既存の `app.js`、`profile.js`、`ui.js`、`exporter.js` などの再利用可能なESMモジュールをそのまま呼び出します。standaloneページは `bootstrap.js` から `mountStudio({ tabs: true })` を呼び、埋め込みは `widget-api.js` が shadow root を用意して同じ `mountStudio` を `tabs: false` で呼びます。描画・レイヤー・合成・選択・履歴のロジックを埋め込み用に複製していません。タブごとのレイヤー・履歴管理と非表示タブのPNG圧縮／復元は standalone の `app.js` 側だけにあり、埋め込みでは実行されません。
 
 関連ファイル:
 
 - `src/js/widget-api.js`: 公開ファクトリ `createCanvasStudio`
 - `src/js/profile.js`: プロファイル検証・正規化
 - `src/js/selection-rotate.js`: 選択範囲内の画像回転
+- `src/js/svg-text.js`: SVG相当のテキストモデル、CSS/SVGスタイル、SVGマークアップ、Canvasラスタライズ
+- `src/js/text-engine.js`: テキストレイヤーのドラッグ移動とUNDO/REDO
 - `src/js/view-rotation.js`: 編集領域の一時回転とポインター座標変換
-- `src/js/widget-template.js`: standaloneページと共有するUIマークアップ
+- `src/js/widget-template.js`: standaloneページと共有するUIマークアップ（埋め込みではタブバーを hidden にする）
 - `src/css/embed.css`: shadow root用のシェルとコンテナ幅レスポンシブ
 - `src/embed-demo.html`: ホスト側からの呼び出しデモ

@@ -21,6 +21,7 @@ import {
   normalizeHexColor,
   validateCanvasSize,
 } from './config.js';
+import { normalizeTextItem } from './svg-text.js';
 
 const BLEND_MODES = Object.values(LAYER_BLEND_MODES).reduce((map, entry) => {
   map.set(entry.value, entry.value);
@@ -42,7 +43,7 @@ export function resolveStudioOptions(options = {}) {
   }
 
   const imageSize = resolveImageSize(options.imageSize);
-  const profile = normalizeProfile(options.profile);
+  const profile = normalizeProfile(options.profile, imageSize);
 
   return { imageSize, profile };
 }
@@ -76,7 +77,14 @@ export function resolveImageSize(imageSize = DEFAULT_CANVAS_SIZE) {
  *     fixedColor?: string,
  *     opacity?: number,
  *     visible?: boolean,
- *     fill?: string | null
+ *     fill?: string | null,
+ *     kind?: 'paint' | 'text',
+ *     text?: {
+ *       content?: string,
+ *       x?: number,
+ *       y?: number,
+ *       style?: object
+ *     }
  *   }>,
  *   activeLayer?: number | string,
  *   palette?: Array<string | { value: string, name?: string }>,
@@ -93,7 +101,9 @@ export function resolveImageSize(imageSize = DEFAULT_CANVAS_SIZE) {
  *     fixedColor: string,
  *     opacity: number,
  *     visible: boolean,
- *     fill: string | null
+ *     fill: string | null,
+ *     kind: 'paint' | 'text',
+ *     text: object | null
  *   }>,
  *   activeLayerIndex: number,
  *   palette: Array<{ value: string, name: string }>,
@@ -103,7 +113,7 @@ export function resolveImageSize(imageSize = DEFAULT_CANVAS_SIZE) {
  *   tool: 'brush' | 'eraser' | 'lasso' | 'color-select'
  * }}
  */
-export function normalizeProfile(profile) {
+export function normalizeProfile(profile, imageSize = DEFAULT_CANVAS_SIZE) {
   if (profile === undefined) profile = {};
   if (profile === null || typeof profile !== 'object') {
     throw new TypeError('profile must be an object.');
@@ -121,7 +131,8 @@ export function normalizeProfile(profile) {
     rawLayerSpecs = rawLayers;
   }
 
-  const layers = rawLayerSpecs.map((rawLayer, index) => normalizeLayer(rawLayer, index));
+  const resolvedImageSize = resolveImageSize(imageSize);
+  const layers = rawLayerSpecs.map((rawLayer, index) => normalizeLayer(rawLayer, index, resolvedImageSize));
 
   const activeLayerIndex = resolveActiveLayer(profile.activeLayer, layers);
   const palette = normalizePalette(profile.palette);
@@ -157,7 +168,7 @@ export function normalizeProfile(profile) {
   };
 }
 
-function normalizeLayer(rawLayer, index) {
+function normalizeLayer(rawLayer, index, imageSize) {
   if (rawLayer === null || typeof rawLayer !== 'object') {
     throw new TypeError(`profile.layers[${index}] must be an object.`);
   }
@@ -201,6 +212,22 @@ function normalizeLayer(rawLayer, index) {
     throw new RangeError(`profile.layers[${index}].opacity must be between 0 and 1.`);
   }
 
+  const rawKind = rawLayer.kind ?? 'paint';
+  if (rawKind !== 'paint' && rawKind !== 'text') {
+    throw new TypeError(
+      `profile.layers[${index}].kind must be "paint" or "text".`,
+    );
+  }
+
+  let text = null;
+  if (rawKind === 'text') {
+    text = normalizeTextItem(rawLayer.text ?? {}, imageSize, { strict: true });
+  } else if (rawLayer.text !== undefined) {
+    throw new TypeError(
+      `profile.layers[${index}].text is only valid for a text layer.`,
+    );
+  }
+
   const visible = rawLayer.visible ?? true;
   if (typeof visible !== 'boolean') {
     throw new TypeError(`profile.layers[${index}].visible must be a boolean.`);
@@ -225,6 +252,8 @@ function normalizeLayer(rawLayer, index) {
     opacity,
     visible,
     fill,
+    kind: rawKind,
+    text,
   };
 }
 

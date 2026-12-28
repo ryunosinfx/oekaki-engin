@@ -33,7 +33,30 @@ const ownedShadowRoots = new WeakSet();
  *       fixedColor?: string,
  *       opacity?: number,
  *       visible?: boolean,
- *       fill?: string | null
+ *       fill?: string | null,
+ *       kind?: 'paint' | 'text',
+ *       text?: {
+ *         content?: string,
+ *         x?: number,
+ *         y?: number,
+ *         style?: {
+ *           fontFamily?: string,
+ *           fontSize?: number,
+ *           fontWeight?: number | 'normal' | 'bold',
+ *           fontStyle?: 'normal' | 'italic',
+ *           fill?: string,
+ *           stroke?: string | null,
+ *           strokeWidth?: number,
+ *           strokeLineJoin?: 'miter' | 'round' | 'bevel',
+ *           strokeLineCap?: 'butt' | 'round' | 'square',
+ *           letterSpacing?: number,
+ *           lineHeight?: number,
+ *           opacity?: number,
+ *           textDecoration?: 'none' | 'underline' | 'line-through' | 'underline line-through',
+ *           textAnchor?: 'start' | 'middle' | 'end' | 'left' | 'center' | 'right',
+ *           dominantBaseline?: 'alphabetic' | 'middle' | 'top' | 'bottom' | 'hanging'
+ *         }
+ *       }
  *     }>,
  *     activeLayer?: number | string,
  *     palette?: Array<string | { value: string, name?: string }>,
@@ -48,7 +71,7 @@ const ownedShadowRoots = new WeakSet();
  *   shadowRoot: ShadowRoot,
  *   exportPNG: () => Promise<Uint8Array>,
  *   exportRGBA: () => Uint8Array,
- *   getProfile: () => object,
+ *   getProfile: () => object, // includes each layer's kind and, for text layers, its SVG-equivalent model and svg markup
  *   destroy: () => void
  * }}
  */
@@ -112,11 +135,13 @@ export function createCanvasStudio(options) {
     wrapper.innerHTML = STUDIO_WIDGET_MARKUP;
     shadowRoot.append(wrapper);
 
+    // Library embeddings intentionally ignore the standalone tab feature.
     const app = mountStudio({
       root: shadowRoot,
       host: container,
       imageSize: options.imageSize,
       profile: options.profile,
+      tabs: false,
     });
 
     let destroyed = false;

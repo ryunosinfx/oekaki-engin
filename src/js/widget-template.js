@@ -48,6 +48,15 @@ export const STUDIO_WIDGET_MARKUP = `
 
   <main class="studio">
     <section class="workspace" aria-label="描画キャンバス">
+      <div class="tab-bar" id="tab-bar" aria-label="画像タブ" hidden>
+        <div class="tab-list" id="tab-list" role="tablist"></div>
+        <button class="btn btn-secondary tab-add-btn" id="tab-add-btn" type="button" title="現在の幅・高さで新しい画像タブを作成" aria-label="新しい画像タブを追加">
+          <span aria-hidden="true">＋</span>
+          <span>新しいタブ</span>
+        </button>
+        <span class="tab-memory" id="tab-memory"></span>
+      </div>
+
       <div class="workspace-bar">
         <div class="doc-meta">
           <span class="pill" id="doc-size-pill">1024 × 1024 px</span>
@@ -253,11 +262,131 @@ export const STUDIO_WIDGET_MARKUP = `
                     <path d="M5 12h14"/>
                   </svg>
                 </button>
+                <button class="icon-btn icon-btn-add icon-btn-text" id="add-text-layer-btn" type="button" title="テキストレイヤーを追加" aria-label="テキストレイヤーを追加">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                    <path d="M6 5h12"/>
+                    <path d="M12 5v14"/>
+                  </svg>
+                </button>
               </div>
             </div>
 
             <div class="window-body">
               <div class="layer-list" id="layer-list" aria-label="レイヤー一覧"></div>
+
+              <div class="text-controls" id="text-controls" hidden aria-label="テキストレイヤー設定">
+                <div class="text-controls-head">
+                  <span class="text-controls-title">テキスト設定</span>
+                  <span class="text-controls-layer" id="text-active-name"></span>
+                </div>
+                <label class="text-field text-field-wide">
+                  <span class="text-field-label">文字内容（複数行）</span>
+                  <textarea id="text-content" rows="2" maxlength="2000" placeholder="文字を入力..." spellcheck="false"></textarea>
+                </label>
+                <div class="text-position-row">
+                  <label class="text-field">
+                    <span class="text-field-label">X (px)</span>
+                    <input id="text-x" type="number" min="0" step="1">
+                  </label>
+                  <label class="text-field">
+                    <span class="text-field-label">Y (px)</span>
+                    <input id="text-y" type="number" min="0" step="1">
+                  </label>
+                </div>
+                <div class="text-style-grid">
+                  <label class="text-field text-field-wide">
+                    <span class="text-field-label">フォントファミリー</span>
+                    <input id="text-font-family" type="text" maxlength="120" value="sans-serif">
+                  </label>
+                  <label class="text-field">
+                    <span class="text-field-label">フォントサイズ (px)</span>
+                    <input id="text-font-size" type="number" min="8" max="1024" step="1" value="48">
+                  </label>
+                  <label class="text-field">
+                    <span class="text-field-label">太さ (100〜900)</span>
+                    <input id="text-font-weight" type="number" min="100" max="900" step="1" value="600">
+                  </label>
+                  <label class="text-field">
+                    <span class="text-field-label">字形</span>
+                    <select id="text-font-style">
+                      <option value="normal">標準</option>
+                      <option value="italic">斜体</option>
+                    </select>
+                  </label>
+                  <label class="text-field">
+                    <span class="text-field-label">文字色</span>
+                    <input id="text-fill" type="color" value="#111827">
+                  </label>
+                  <label class="text-field">
+                    <span class="text-field-label">縁取り</span>
+                    <input id="text-stroke-enabled" type="checkbox">
+                  </label>
+                  <label class="text-field">
+                    <span class="text-field-label">縁取り色</span>
+                    <input id="text-stroke" type="color" value="#111827">
+                  </label>
+                  <label class="text-field">
+                    <span class="text-field-label">縁取り幅 (px)</span>
+                    <input id="text-stroke-width" type="number" min="0" max="64" step="1" value="2">
+                  </label>
+                  <label class="text-field">
+                    <span class="text-field-label">縁取りの角</span>
+                    <select id="text-stroke-linejoin">
+                      <option value="miter">尖り (miter)</option>
+                      <option value="round">丸 (round)</option>
+                      <option value="bevel">斜め (bevel)</option>
+                    </select>
+                  </label>
+                  <label class="text-field">
+                    <span class="text-field-label">縁取りの端</span>
+                    <select id="text-stroke-linecap">
+                      <option value="butt">平 (butt)</option>
+                      <option value="round">丸 (round)</option>
+                      <option value="square">角 (square)</option>
+                    </select>
+                  </label>
+                  <label class="text-field">
+                    <span class="text-field-label">字間 (px)</span>
+                    <input id="text-letter-spacing" type="number" min="-50" max="100" step="1" value="0">
+                  </label>
+                  <label class="text-field">
+                    <span class="text-field-label">行間（倍数）</span>
+                    <input id="text-line-height" type="number" min="0.5" max="3" step="0.1" value="1.3">
+                  </label>
+                  <label class="text-field">
+                    <span class="text-field-label">装飾</span>
+                    <select id="text-decoration">
+                      <option value="none">なし</option>
+                      <option value="underline">下線</option>
+                      <option value="line-through">取り消し線</option>
+                      <option value="underline line-through">下線＋取り消し線</option>
+                    </select>
+                  </label>
+                  <label class="text-field">
+                    <span class="text-field-label">横方向の基準</span>
+                    <select id="text-anchor">
+                      <option value="left">左揃え</option>
+                      <option value="center">中央揃え</option>
+                      <option value="right">右揃え</option>
+                    </select>
+                  </label>
+                  <label class="text-field">
+                    <span class="text-field-label">縦方向の基準</span>
+                    <select id="text-baseline">
+                      <option value="alphabetic">アルファベット基準</option>
+                      <option value="middle">中央</option>
+                      <option value="top">上</option>
+                      <option value="bottom">下</option>
+                      <option value="hanging">ぶら下げ</option>
+                    </select>
+                  </label>
+                  <label class="text-field text-field-wide">
+                    <span class="text-field-label">文字の不透明度 <output id="text-opacity-output">100%</output></span>
+                    <input id="text-opacity" type="range" min="0" max="100" step="1" value="100">
+                  </label>
+                </div>
+                <p class="text-help">SVG互換のCSS系スタイルをSVGモデルとして保持し、表示とPNG書き出し時にラスタライズします。キャンバスをドラッグすると文字を移動できます。テキストレイヤーではブラシ / 消しゴム描画と範囲選択は行えません。</p>
+              </div>
 
               <div class="layer-foot">
                 <button class="btn btn-secondary btn-small btn-danger-ghost" id="clear-layer-btn" type="button">選択レイヤーを消去</button>
@@ -302,4 +431,5 @@ export const STUDIO_WIDGET_MARKUP = `
       </div>
     </div>
   </dialog>
+
 `;

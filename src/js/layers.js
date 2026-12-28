@@ -9,6 +9,13 @@ import {
   DEFAULT_LAYER_NAME,
   normalizeHexColor,
 } from './config.js';
+import {
+  cloneTextItem,
+  createDefaultTextItem,
+  createTextSvgMarkup,
+  normalizeTextItem,
+  renderTextToCanvas,
+} from './svg-text.js';
 
 export class Layer {
   /**
@@ -23,7 +30,9 @@ export class Layer {
    *   blendMode?: string,
    *   strokeColorLocked?: boolean,
    *   fixedColor?: string,
-   *   selection?: object | null
+   *   selection?: object | null,
+   *   kind?: 'paint' | 'text',
+   *   text?: object
    * }} options
    */
   constructor(options) {
@@ -37,6 +46,7 @@ export class Layer {
     this.strokeColorLocked = Boolean(options.strokeColorLocked);
     this.fixedColor = normalizeHexColor(options.fixedColor, DEFAULT_LAYER_FIXED_COLOR);
     this.selection = options.selection ?? null;
+    this.kind = options.kind === 'text' ? 'text' : 'paint';
 
     this.canvas = document.createElement('canvas');
     this.canvas.width = this.width;
@@ -47,9 +57,125 @@ export class Layer {
       throw new Error('2D canvas context is not available in this browser.');
     }
 
+    /** SVG-equivalent text model. Paint layers have no text model. */
+    this.text = null;
+    /** Serialized SVG markup mirroring the text model. */
+    this.svgMarkup = '';
+    /** Off-screen raster cache for a text layer's SVG text. */
+    this.textCanvas = null;
+    /** Combined raster of this layer's paint plus text raster for compositing. */
+    this.renderCanvas = null;
+
+    if (this.kind === 'text') {
+      this.text = normalizeTextItem(
+        options.text ?? createDefaultTextItem(this.width, this.height),
+        { width: this.width, height: this.height },
+      );
+      this.textCanvas = document.createElement('canvas');
+      this.textCanvas.width = this.width;
+      this.textCanvas.height = this.height;
+      this.renderCanvas = document.createElement('canvas');
+      this.renderCanvas.width = this.width;
+      this.renderCanvas.height = this.height;
+      this._syncText();
+    }
+
     if (options.fill) {
       this.fill(options.fill);
     }
+  }
+
+  _syncText() {
+    this.svgMarkup = createTextSvgMarkup(this.text, this.width, this.height);
+  }
+
+  /** Return a cloned copy of the SVG-equivalent text model. */
+  getTextSnapshot() {
+    return cloneTextItem(this.text);
+  }
+
+  /** Serialized SVG markup retained as the text layer's vector representation. */
+  getSvgMarkup() {
+    return this.svgMarkup;
+  }
+
+  /** Replace the entire text model of a text layer. */
+  setText(rawText) {
+    if (this.kind !== 'text') return false;
+    this.text = normalizeTextItem(
+      rawText ?? createDefaultTextItem(this.width, this.height),
+      { width: this.width, height: this.height },
+    );
+    this._syncText();
+    return true;
+  }
+
+  /** Update only the text content while keeping position/style. */
+  setTextContent(content) {
+    if (this.kind !== 'text') return false;
+    return this.setText({ ...this.text, content });
+  }
+
+  /** Update CSS/SVG-compatible style fields while keeping content/position. */
+  setTextStyle(style) {
+    if (this.kind !== 'text') return false;
+    return this.setText({ ...this.text, style });
+  }
+
+  /** Update the text layer's document-space position. */
+  setTextPosition(x, y) {
+    if (this.kind !== 'text') return false;
+    return this.setText({ ...this.text, x, y });
+  }
+
+  /** Lazily rasterize the SVG-equivalent text model into its cache canvas. */
+  getTextCanvas() {
+    if (this.kind !== 'text') return null;
+
+    if (!this.textCanvas) {
+      this.textCanvas = document.createElement('canvas');
+      this.textCanvas.width = this.width;
+      this.textCanvas.height = this.height;
+    }
+
+    renderTextToCanvas(this.text, this.textCanvas);
+    return this.textCanvas;
+  }
+
+  /**
+   * Canvas used for compositing. Paint layers return their native raster;
+   * text layers return paint + rasterized SVG text combined at native size.
+   */
+  getRenderCanvas() {
+    if (this.kind !== 'text') return this.canvas;
+
+    if (!this.renderCanvas) {
+      this.renderCanvas = document.createElement('canvas');
+      this.renderCanvas.width = this.width;
+      this.renderCanvas.height = this.height;
+    }
+
+    const ctx = this.renderCanvas.getContext('2d');
+    if (!ctx) return this.canvas;
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.clearRect(0, 0, this.width, this.height);
+    ctx.drawImage(this.canvas, 0, 0);
+    ctx.drawImage(this.getTextCanvas(), 0, 0);
+    ctx.restore();
+    return this.renderCanvas;
+  }
+
+  /**
+   * Release raster caches that can be rebuilt from the model. Used when a tab
+   * is inactive so memory scales with the visible document rather than every
+   * text layer ever opened.
+   */
+  releaseRasterCache() {
+    if (this.kind !== 'text') return;
+    this.textCanvas = null;
+    this.renderCanvas = null;
   }
 
   /** Fill the whole layer with a solid color. */
@@ -60,11 +186,18 @@ export class Layer {
     this.ctx.restore();
   }
 
-  /** Erase all pixels on this layer. */
+  /** Erase all paint pixels and, for a text layer, empty its text content. */
   clear() {
     this.ctx.save();
     this.ctx.clearRect(0, 0, this.width, this.height);
     this.ctx.restore();
+    if (this.kind === 'text') {
+      this.text = {
+        ...this.text,
+        content: '',
+      };
+      this._syncText();
+    }
   }
 
   /**
@@ -99,6 +232,7 @@ export class LayerManager {
     this.activeLayerId = null;
     this._idCounter = 0;
     this._nextLayerNumber = 1;
+    this._nextTextNumber = 1;
 
     const background = this._buildLayer({
       name: DEFAULT_LAYER_NAME,
@@ -121,7 +255,9 @@ export class LayerManager {
    *   fixedColor?: string,
    *   opacity?: number,
    *   visible?: boolean,
-   *   fill?: string | null
+   *   fill?: string | null,
+   *   kind?: 'paint' | 'text',
+   *   text?: object
    * }>} layerSpecs
    * @param {number} [activeLayerIndex]
    */
@@ -134,6 +270,7 @@ export class LayerManager {
     this.activeLayerId = null;
     this._idCounter = 0;
     this._nextLayerNumber = layerSpecs.length + 1;
+    this._nextTextNumber = layerSpecs.filter((spec) => spec.kind === 'text').length + 1;
 
     for (const spec of layerSpecs) {
       this._idCounter += 1;
@@ -148,6 +285,8 @@ export class LayerManager {
         blendMode: spec.blendMode,
         strokeColorLocked: spec.strokeColorLocked,
         fixedColor: spec.fixedColor,
+        kind: spec.kind,
+        text: spec.text,
       });
       this.layers.push(layer);
     }
@@ -188,7 +327,29 @@ export class LayerManager {
   }
 
   /**
-   * Create a transparent layer above the active layer and select it.
+   * Create a text layer object without inserting it. Its SVG-equivalent text
+   * model starts empty and centered; repeated UNDO/REDO reuses the same object.
+   * @param {string | null} [name]
+   * @returns {Layer}
+   */
+  createTextLayer(name = null) {
+    const resolvedName = name ?? `テキスト ${this._nextTextNumber++}`;
+    this._idCounter += 1;
+    return new Layer({
+      id: `layer-${this._idCounter}`,
+      name: resolvedName,
+      width: this.width,
+      height: this.height,
+      opacity: 1,
+      visible: true,
+      fill: null,
+      kind: 'text',
+      text: createDefaultTextItem(this.width, this.height),
+    });
+  }
+
+  /**
+   * Create a transparent paint layer above the active layer and select it.
    * @returns {Layer}
    */
   addLayer() {
@@ -196,6 +357,20 @@ export class LayerManager {
     const insertionIndex = activeIndex >= 0 ? activeIndex + 1 : this.layers.length;
 
     const layer = this.createLayer();
+    this.insertLayer(layer, insertionIndex);
+    this.selectLayer(layer.id);
+    return layer;
+  }
+
+  /**
+   * Create a text layer above the active layer and select it.
+   * @returns {Layer}
+   */
+  addTextLayer() {
+    const activeIndex = this.getActiveIndex();
+    const insertionIndex = activeIndex >= 0 ? activeIndex + 1 : this.layers.length;
+
+    const layer = this.createTextLayer();
     this.insertLayer(layer, insertionIndex);
     this.selectLayer(layer.id);
     return layer;
@@ -273,6 +448,30 @@ export class LayerManager {
     return true;
   }
 
+  /**
+   * Move a layer to a different stack position while preserving its identity
+   * and active status. Positions are bottom-to-top indexes.
+   * @param {string} id
+   * @param {number} targetIndex
+   * @returns {boolean}
+   */
+  moveLayerToIndex(id, targetIndex) {
+    const from = this.getLayerIndex(id);
+    if (from < 0) return false;
+    if (this.layers.length <= 1) return true;
+    if (!Number.isFinite(Number(targetIndex))) return false;
+
+    const target = Math.max(
+      0,
+      Math.min(this.layers.length - 1, Math.round(Number(targetIndex))),
+    );
+    if (target === from) return true;
+
+    const [layer] = this.layers.splice(from, 1);
+    this.layers.splice(target, 0, layer);
+    return true;
+  }
+
   /** @param {string} id @param {string} name */
   setName(id, name) {
     const layer = this.getLayer(id);
@@ -317,6 +516,34 @@ export class LayerManager {
     return true;
   }
 
+  /** Replace the SVG-equivalent text model of a text layer. */
+  setText(id, rawText) {
+    const layer = this.getLayer(id);
+    if (!layer) return false;
+    return layer.setText(rawText);
+  }
+
+  /** Update text content of a text layer. */
+  setTextContent(id, content) {
+    const layer = this.getLayer(id);
+    if (!layer) return false;
+    return layer.setTextContent(content);
+  }
+
+  /** Update CSS/SVG-compatible style of a text layer. */
+  setTextStyle(id, style) {
+    const layer = this.getLayer(id);
+    if (!layer) return false;
+    return layer.setTextStyle(style);
+  }
+
+  /** Update position of a text layer. */
+  setTextPosition(id, x, y) {
+    const layer = this.getLayer(id);
+    if (!layer) return false;
+    return layer.setTextPosition(x, y);
+  }
+
   /** @param {string} id */
   clearLayer(id) {
     const layer = this.getLayer(id);
@@ -347,7 +574,7 @@ export class LayerManager {
     ctx.save();
     ctx.globalAlpha = layer.opacity;
     ctx.drawImage(
-      layer.canvas,
+      layer.getRenderCanvas(),
       (width - drawWidth) / 2,
       (height - drawHeight) / 2,
       drawWidth,

@@ -109,6 +109,9 @@ export class StrokeEngine {
     const layer = layerId ? this.layerManager.getLayer(layerId) : null;
     if (!layer) return;
 
+    // Text layers are moved by TextMoveEngine and do not accept brush strokes.
+    if (layer.kind === 'text') return;
+
     const requested = this.getStyle();
     if (requested?.tool === 'lasso' || requested?.tool === 'color-select') {
       return;

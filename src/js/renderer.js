@@ -38,7 +38,7 @@ export function drawComposite(ctx, layers, options = {}) {
 
     const sourceCanvas = preview && preview.layerId === layer.id
       ? preview.canvas
-      : layer.canvas;
+      : layer.getRenderCanvas();
 
     if (layer.blendMode === 'subtract') {
       drawSubtractLayer(ctx, sourceCanvas, layer.opacity, width, height);

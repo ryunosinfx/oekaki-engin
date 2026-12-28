@@ -13,6 +13,11 @@ export const MAX_BRUSH_SIZE = 128;
 
 export const HISTORY_LIMIT = 60;
 
+/** Standalone multi-image tabs are bounded to keep per-tab state manageable. */
+export const MAX_TAB_COUNT = 8;
+/** Approximate retained image-cache budget for standalone tabs (256 MiB). */
+export const MAX_TAB_MEMORY_BYTES = 256 * 1024 * 1024;
+
 export const DEFAULT_LAYER_NAME = '背景';
 export const DEFAULT_BACKGROUND_COLOR = '#ffffff';
 
