@@ -19,7 +19,7 @@
 <body>
   <main class="host">
     <h1>Canvas Studio 埋め込みデモ</h1>
-    <p>この div の中だけで描画 UI が動きます。ホスト側はモジュールを呼び出し、PNG バイトを TypedArray として受け取れます。</p>
+    <p>この div の中だけで描画 UI が動きます。ホスト側はモジュールを呼び出し、PNG／PSD バイトを TypedArray として、また各レイヤーのPNGバイナリをBASE64URLにしたJSONを取得できます。</p>
 
     <div id="editor"></div>
 
@@ -63,8 +63,10 @@
       status.textContent = `Uint8Array ${bytes.length.toLocaleString()} bytes / signature ${signature}`;
     });
 
-    // Host applications can also read raw pixels synchronously:
+    // Host applications can also read raw pixels and layered formats:
     // const rgba = studio.exportRGBA(); // Uint8Array, width * height * 4 bytes
+    // const psd = studio.exportPSD(); // Uint8Array, layered Adobe Photoshop PSD
+    // const jsonText = await studio.exportJSON(); // JSON string; layers[i].format = 'png', layers[i].binaryBase64Url
     // studio.destroy();
 
     window.__canvasStudioDemo = studio;

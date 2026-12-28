@@ -20,7 +20,7 @@
  *   stroke-engine.js    pointer drag handling and selection clipping
  *   selection-engine.js lasso/color-range pointer tool
  *   text-engine.js      drag movement for SVG-equivalent text layers
- *   exporter.js         PNG / RGBA output
+ *   exporter.js         PNG / RGBA / PSD output and per-layer base64url JSON
  *   ui.js               DOM controls scoped to a mount root
  *   selection-rotate.js selection-scoped image pixel rotation
  *   view-rotation.js    temporary, non-destructive editing-view rotation
@@ -41,7 +41,14 @@ import { CanvasRenderer } from './renderer.js';
 import { StrokeEngine } from './stroke-engine.js';
 import { SelectionEngine } from './selection-engine.js';
 import { TextMoveEngine } from './text-engine.js';
-import { exportPng, exportPngBytes, exportRgbaBytes } from './exporter.js';
+import {
+  exportJsonLayers,
+  exportPng,
+  exportPngBytes,
+  exportPsd,
+  exportPsdBytes,
+  exportRgbaBytes,
+} from './exporter.js';
 import { StudioUI } from './ui.js';
 import { EditingViewRotation } from './view-rotation.js';
 import { FloatingWindowManager } from './floating-windows.js';
@@ -70,6 +77,8 @@ import { FloatingWindowManager } from './floating-windows.js';
  *   textEngine: TextMoveEngine,
  *   exportPNG: () => Promise<Uint8Array>,
  *   exportRGBA: () => Uint8Array,
+ *   exportPSD: () => Uint8Array,
+ *   exportJSON: () => Promise<string>,
  *   getProfile: () => object,
  *   destroy: () => void
  * }}
@@ -536,6 +545,12 @@ export function mountStudio(options = {}) {
         }
         return exportPng(activeTab.layerManager);
       },
+      exportPsd: () => {
+        if (switchingTab) {
+          return Promise.reject(new Error('タブを切り替えています。操作が完了してから保存してください。'));
+        }
+        return exportPsd(activeTab.layerManager);
+      },
       newCanvas: createDocument,
       setEditingRotation: (angle) => {
         activeTab.editingRotation = angle;
@@ -718,8 +733,30 @@ export function mountStudio(options = {}) {
     engine,
     selectionEngine,
     textEngine,
-    exportPNG: () => exportPngBytes(activeTab.layerManager),
-    exportRGBA: () => exportRgbaBytes(activeTab.layerManager),
+    exportPNG: () => {
+      if (switchingTab) {
+        return Promise.reject(new Error('タブを切り替えています。操作が完了してから保存してください。'));
+      }
+      return exportPngBytes(activeTab.layerManager);
+    },
+    exportRGBA: () => {
+      if (switchingTab) {
+        throw new Error('タブを切り替えています。操作が完了してから保存してください。');
+      }
+      return exportRgbaBytes(activeTab.layerManager);
+    },
+    exportPSD: () => {
+      if (switchingTab) {
+        throw new Error('タブを切り替えています。操作が完了してから保存してください。');
+      }
+      return exportPsdBytes(activeTab.layerManager);
+    },
+    exportJSON: () => {
+      if (switchingTab) {
+        return Promise.reject(new Error('タブを切り替えています。操作が完了してから保存してください。'));
+      }
+      return exportJsonLayers(activeTab.layerManager);
+    },
     getProfile: getProfileSnapshot,
     destroy,
   };

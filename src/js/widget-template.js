@@ -43,6 +43,9 @@ export const STUDIO_WIDGET_MARKUP = `
         </svg>
         <span>PNGで保存</span>
       </button>
+      <button class="btn btn-secondary" id="export-psd-btn" type="button" title="レイヤーを保持したPSDとして保存">
+        <span>PSDで保存</span>
+      </button>
     </div>
   </header>
 

@@ -77,6 +77,7 @@ export class StudioUI {
    *     undo: () => void,
    *     redo: () => void,
    *     exportPng: () => Promise<{filename?: string}>,
+   *     exportPsd: () => Promise<{filename?: string}>,
    *     newCanvas: (size: {width: number, height: number}) => void
    *   }
    * }} options
@@ -106,6 +107,7 @@ export class StudioUI {
       canvasHeight: byId(this.root, 'canvas-height'),
       newCanvasBtn: byId(this.root, 'new-canvas-btn'),
       exportBtn: byId(this.root, 'export-btn'),
+      exportPsdBtn: byId(this.root, 'export-psd-btn'),
       docSizePill: byId(this.root, 'doc-size-pill'),
       activeLayerPill: byId(this.root, 'active-layer-pill'),
       undoBtn: byId(this.root, 'undo-btn'),
@@ -964,6 +966,29 @@ export class StudioUI {
       } finally {
         e.exportBtn.disabled = false;
         e.exportBtn.removeAttribute('aria-busy');
+      }
+    });
+
+    e.exportPsdBtn.addEventListener('click', async () => {
+      e.exportPsdBtn.disabled = true;
+      e.exportPsdBtn.setAttribute('aria-busy', 'true');
+
+      try {
+        const result = await this.callbacks.exportPsd();
+        this.showToast(
+          result?.filename
+            ? `${result.filename} を保存しました`
+            : 'PSDを保存しました',
+        );
+      } catch (error) {
+        console.error(error);
+        this.showToast(
+          error?.message || 'PSDの保存に失敗しました。',
+          { error: true },
+        );
+      } finally {
+        e.exportPsdBtn.disabled = false;
+        e.exportPsdBtn.removeAttribute('aria-busy');
       }
     });
 

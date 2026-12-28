@@ -85,6 +85,178 @@ function pngDimensions(buffer) {
   };
 }
 
+function decodeBase64Url(value) {
+  assert.equal(typeof value, 'string', 'Base64url binary must be a string');
+  assert.ok(value.length > 0, 'Base64url binary must not be empty');
+  assert.ok(!/[+/=]/.test(value), 'Base64url must not contain +, / or padding');
+  return Buffer.from(value.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+}
+
+/**
+ * Parse PSD header and layer records sufficiently to verify layer retention:
+ * names (Unicode luni when present), top-to-bottom order, bounds, opacity,
+ * hidden flag, blend mode and RLE channel markers.
+ */
+function psdSummary(buffer) {
+  assert.ok(buffer.length >= 26, 'PSD header must fit');
+  assert.equal(buffer.subarray(0, 4).toString('latin1'), '8BPS', 'PSD signature');
+  assert.equal(buffer.readUInt16BE(4), 1, 'PSD version');
+  assert.equal(
+    buffer.subarray(6, 12).toString('hex'),
+    '000000000000',
+    'PSD reserved bytes must be zero',
+  );
+
+  const channels = buffer.readUInt16BE(12);
+  const height = buffer.readUInt32BE(14);
+  const width = buffer.readUInt32BE(18);
+  const depth = buffer.readUInt16BE(22);
+  const colorMode = buffer.readUInt16BE(24);
+
+  assert.deepEqual({ depth, colorMode }, { depth: 8, colorMode: 3 }, 'PSD RGB 8-bit header');
+
+  let cursor = 26;
+
+  // Color mode data section.
+  cursor += 4 + buffer.readUInt32BE(cursor);
+  // Image resources section.
+  cursor += 4 + buffer.readUInt32BE(cursor);
+
+  const layerMaskStart = cursor;
+  const layerMaskLength = buffer.readUInt32BE(layerMaskStart);
+  assert.ok(layerMaskLength > 0, 'PSD layer/mask section must not be empty');
+
+  const layerInfoLengthPosition = layerMaskStart + 4;
+  const layerInfoLength = buffer.readUInt32BE(layerInfoLengthPosition);
+  const layerInfoStart = layerInfoLengthPosition + 4;
+  const signedLayerCount = buffer.readInt16BE(layerInfoStart);
+  const globalAlpha = signedLayerCount < 0;
+  const layerCount = Math.abs(signedLayerCount);
+
+  // The composite alpha channel and negative layer count are written together.
+  assert.equal(channels, globalAlpha ? 4 : 3, 'PSD composite channel count follows transparency');
+
+  const layers = [];
+  let p = layerInfoStart + 2;
+
+  for (let index = 0; index < layerCount; index += 1) {
+    const top = buffer.readInt32BE(p);
+    const left = buffer.readInt32BE(p + 4);
+    const bottom = buffer.readInt32BE(p + 8);
+    const right = buffer.readInt32BE(p + 12);
+    p += 16;
+
+    const channelCount = buffer.readUInt16BE(p);
+    p += 2;
+    const channelIds = [];
+    const channelLengths = [];
+    for (let channel = 0; channel < channelCount; channel += 1) {
+      channelIds.push(buffer.readInt16BE(p));
+      channelLengths.push(buffer.readUInt32BE(p + 2));
+      p += 6;
+    }
+
+    assert.equal(buffer.subarray(p, p + 4).toString('latin1'), '8BIM', 'Layer blend signature');
+    p += 4;
+    const blendKey = buffer.subarray(p, p + 4).toString('latin1');
+    p += 4;
+
+    const opacity = buffer.readUInt8(p) / 255;
+    const flags = buffer.readUInt8(p + 2);
+    p += 4; // opacity, clipping, flags, filler
+
+    const extraLength = buffer.readUInt32BE(p);
+    p += 4;
+    const extraStart = p;
+    const extraEnd = extraStart + extraLength;
+
+    // Layer mask section length and blending ranges section length (both empty).
+    let extraCursor = extraStart;
+    const maskDataLength = buffer.readUInt32BE(extraCursor);
+    extraCursor += 4 + maskDataLength;
+    const blendingRangesLength = buffer.readUInt32BE(extraCursor);
+    extraCursor += 4 + blendingRangesLength;
+
+    // Pascal fallback name, padded relative to its own start to four bytes.
+    const pascalStart = extraCursor;
+    const pascalLength = buffer.readUInt8(pascalStart);
+    let name = buffer
+      .subarray(pascalStart + 1, pascalStart + 1 + pascalLength)
+      .toString('ascii');
+    extraCursor = pascalStart + 1 + pascalLength;
+    while ((extraCursor - pascalStart) % 4 !== 0) extraCursor += 1;
+
+    // Additional layer information blocks, notably luni for Unicode names.
+    while (extraCursor + 12 <= extraEnd) {
+      const signature = buffer.subarray(extraCursor, extraCursor + 4).toString('latin1');
+      assert.ok(signature === '8BIM' || signature === '8B64', 'Additional info signature');
+      const key = buffer.subarray(extraCursor + 4, extraCursor + 8).toString('latin1');
+      const blockLength = buffer.readUInt32BE(extraCursor + 8);
+      const dataStart = extraCursor + 12;
+
+      if (key === 'luni') {
+        const characterCount = buffer.readUInt32BE(dataStart);
+        assert.ok(characterCount * 2 <= blockLength - 4, 'Unicode layer name length');
+        const characters = [];
+        for (let character = 0; character < characterCount; character += 1) {
+          characters.push(String.fromCharCode(buffer.readUInt16BE(dataStart + 4 + character * 2)));
+        }
+        name = characters.join('');
+      }
+
+      extraCursor += 12 + blockLength;
+    }
+
+    assert.equal(extraCursor, extraEnd, 'Layer extra data length');
+    p = extraEnd;
+
+    layers.push({
+      name,
+      top,
+      left,
+      bottom,
+      right,
+      opacity,
+      hidden: (flags & 0x02) !== 0,
+      blendKey,
+      channelIds,
+      channelLengths,
+    });
+  }
+
+  // Layer channel image data is stored after all layer records.
+  let channelDataCursor = p;
+  for (const layer of layers) {
+    for (const channelLength of layer.channelLengths) {
+      assert.ok(channelLength >= 2, 'PSD layer channel must have a compression marker');
+      assert.equal(buffer.readUInt16BE(channelDataCursor), 1, 'PSD layer channel uses RLE compression');
+      channelDataCursor += channelLength;
+    }
+  }
+  assert.ok(
+    channelDataCursor <= layerInfoStart + layerInfoLength,
+    'Layer channel data fits inside the layer info section',
+  );
+
+  const imageDataStart = layerMaskStart + 4 + layerMaskLength;
+  assert.equal(
+    buffer.readUInt16BE(imageDataStart),
+    1,
+    'PSD composite image uses RLE compression',
+  );
+
+  return {
+    channels,
+    width,
+    height,
+    globalAlpha,
+    layers,
+    layerCount,
+    layerInfoLength,
+    imageDataStart,
+  };
+}
+
 const server = await startServer();
 const port = server.address().port;
 const BASE = `http://127.0.0.1:${port}/`;
@@ -383,6 +555,26 @@ try {
     };
   }
 
+  async function exportPsdAndCheck(expectedWidth, expectedHeight) {
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-psd-btn').click(),
+    ]);
+
+    const buffer = fs.readFileSync(await download.path());
+    const summary = psdSummary(buffer);
+    assert.equal(summary.width, expectedWidth, 'PSD width');
+    assert.equal(summary.height, expectedHeight, 'PSD height');
+    assert.ok(buffer.length > 1000, 'PSD should contain layer and composite data');
+    assert.equal(
+      download.suggestedFilename(),
+      `oekaki-${expectedWidth}x${expectedHeight}.psd`,
+      'PSD download filename',
+    );
+
+    return { name: download.suggestedFilename(), summary, size: buffer.length };
+  }
+
   /* ---------- Initial state ---------- */
   const initialInfo = await page.evaluate(() => {
     const canvas = document.getElementById('canvas');
@@ -647,6 +839,54 @@ try {
   /* ---------- PNG export ---------- */
   const export1 = await exportAndCheck(1024, 1024);
   console.log('export 1', export1);
+
+  /* ---------- PSD export (layers retained) ---------- */
+  const exportPsd1 = await exportPsdAndCheck(1024, 1024);
+  console.log('psd export 1', {
+    name: exportPsd1.name,
+    size: exportPsd1.size,
+    layerCount: exportPsd1.summary.layerCount,
+    layers: exportPsd1.summary.layers.map(({ name, blendKey, opacity, hidden }) => ({
+      name, blendKey, opacity, hidden,
+    })),
+  });
+  assert.equal(exportPsd1.summary.channels, 3, 'Opaque composite uses three RGB channels');
+  assert.equal(exportPsd1.summary.globalAlpha, false, 'Opaque composite has no global alpha channel');
+  assert.equal(exportPsd1.summary.layerCount, 2, 'PSD keeps both stack layers');
+  assert.deepEqual(
+    exportPsd1.summary.layers.map(({ name }) => name),
+    ['レイヤー 1', '背景'],
+    'PSD records are ordered top-to-bottom',
+  );
+  assert.deepEqual(
+    exportPsd1.summary.layers.map(({ blendKey }) => blendKey),
+    ['norm', 'norm'],
+    'PSD layer blend mode keys',
+  );
+  assert.deepEqual(
+    exportPsd1.summary.layers.map(({ opacity }) => Math.round(opacity * 255)),
+    [128, 255],
+    'PSD preserves layer opacity values',
+  );
+  assert.deepEqual(
+    exportPsd1.summary.layers.map(({ hidden }) => hidden),
+    [false, false],
+    'PSD preserves layer visibility flags',
+  );
+  for (const layer of exportPsd1.summary.layers) {
+    assert.deepEqual(
+      [layer.top, layer.left, layer.bottom, layer.right],
+      [0, 0, 1024, 1024],
+      'PSD layer bounds cover the native document',
+    );
+    assert.deepEqual(layer.channelIds, [-1, 0, 1, 2], 'PSD layer channel IDs');
+    assert.ok(layer.channelLengths.every((length) => length > 2), 'PSD layer channel data lengths');
+  }
+  assert.match(
+    await page.locator('#toast').textContent(),
+    /oekaki-1024x1024\.psd を保存しました/,
+    'PSD export success toast',
+  );
 
   /* ---------- Keyboard shortcut ---------- */
   await page.keyboard.press('Control+z');
@@ -1563,7 +1803,14 @@ try {
     const rgba = studio.exportRGBA();
     const offset = (300 * 480 + 300) * 4;
     const png = await studio.exportPNG();
+    const psd = studio.exportPSD();
+    const jsonText = await studio.exportJSON();
     const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+    const psdView = new DataView(psd.buffer, psd.byteOffset, psd.byteLength);
+    const chunks = [];
+    for (let position = 0; position < psd.byteLength; position += 8192) {
+      chunks.push(String.fromCharCode(...psd.subarray(position, position + 8192)));
+    }
     return {
       rgbaIsUint8Array: rgba instanceof Uint8Array,
       rgbaLength: rgba.byteLength,
@@ -1573,6 +1820,14 @@ try {
       pngSignature: Array.from(png.slice(0, 8)),
       pngWidth: view.getUint32(16),
       pngHeight: view.getUint32(20),
+      psdIsUint8Array: psd instanceof Uint8Array,
+      psdLength: psd.byteLength,
+      psdSignature: Array.from(psd.slice(0, 4)),
+      psdChannels: psdView.getUint16(12),
+      psdHeight: psdView.getUint32(14),
+      psdWidth: psdView.getUint32(18),
+      psdBase64: btoa(chunks.join('')),
+      jsonText,
     };
   });
 
@@ -1592,6 +1847,99 @@ try {
   );
   assert.equal(embedBytes.pngWidth, 480, 'PNG bytes encode image width');
   assert.equal(embedBytes.pngHeight, 360, 'PNG bytes encode image height');
+
+  assert.equal(embedBytes.psdIsUint8Array, true, 'exportPSD synchronously returns Uint8Array');
+  assert.ok(embedBytes.psdLength > 1000, 'PSD bytes contain layer and composite data');
+  assert.deepEqual(embedBytes.psdSignature, [56, 66, 80, 83], 'PSD signature in TypedArray');
+  assert.equal(embedBytes.psdWidth, 480, 'PSD bytes encode image width');
+  assert.equal(embedBytes.psdHeight, 360, 'PSD bytes encode image height');
+
+  assert.equal(typeof embedBytes.jsonText, 'string', 'exportJSON resolves to a JSON string');
+  const embedJson = JSON.parse(embedBytes.jsonText);
+  assert.deepEqual(
+    { width: embedJson.width, height: embedJson.height, layerCount: embedJson.layerCount },
+    { width: 480, height: 360, layerCount: 3 },
+    'JSON layer export header',
+  );
+  assert.equal(embedJson.layerOrder, 'bottom-to-top', 'JSON layer order contract');
+  assert.equal(embedJson.binaryEncoding, 'base64url', 'JSON binary encoding contract');
+  assert.deepEqual(
+    embedJson.layers.map(({ name }) => name),
+    ['黄の背景', '赤の乗算', '青の減算'],
+    'JSON layers follow profile bottom-to-top order',
+  );
+  assert.deepEqual(
+    embedJson.layers.map(({ kind }) => kind),
+    ['paint', 'paint', 'paint'],
+    'JSON layer kinds',
+  );
+  assert.deepEqual(
+    embedJson.layers.map(({ blendMode }) => blendMode),
+    ['normal', 'multiply', 'subtract'],
+    'JSON layer blend modes',
+  );
+  assert.deepEqual(
+    embedJson.layers.map(({ opacity }) => opacity),
+    [1, 1, 0.8],
+    'JSON layer opacity metadata',
+  );
+  assert.deepEqual(
+    embedJson.layers.map(({ visible }) => visible),
+    [true, true, true],
+    'JSON layer visibility metadata',
+  );
+
+  for (let index = 0; index < embedJson.layers.length; index += 1) {
+    const layerJson = embedJson.layers[index];
+    assert.equal(layerJson.index, index, 'JSON layer index');
+    assert.equal(layerJson.format, 'png', 'JSON layer format');
+    const layerPng = decodeBase64Url(layerJson.binaryBase64Url);
+    const layerDimensions = pngDimensions(layerPng);
+    assert.equal(layerDimensions.width, 480, `JSON layer ${index} PNG width`);
+    assert.equal(layerDimensions.height, 360, `JSON layer ${index} PNG height`);
+  }
+
+  const embedPsdSummary = psdSummary(Buffer.from(embedBytes.psdBase64, 'base64'));
+  console.log('embedded PSD summary', {
+    size: embedBytes.psdLength,
+    channels: embedPsdSummary.channels,
+    globalAlpha: embedPsdSummary.globalAlpha,
+    layers: embedPsdSummary.layers.map(({ name, blendKey, opacity, hidden }) => ({
+      name, blendKey, opacity, hidden,
+    })),
+  });
+  assert.equal(embedPsdSummary.channels, 3, 'Opaque embedded composite uses RGB channels');
+  assert.equal(embedPsdSummary.globalAlpha, false, 'Embedded composite has no global alpha channel');
+  assert.equal(embedPsdSummary.layerCount, 3, 'PSD keeps all embedded layers');
+  assert.deepEqual(
+    embedPsdSummary.layers.map(({ name }) => name),
+    ['青の減算', '赤の乗算', '黄の背景'],
+    'PSD preserves Unicode layer names in top-to-bottom stack order',
+  );
+  assert.deepEqual(
+    embedPsdSummary.layers.map(({ blendKey }) => blendKey),
+    ['fsub', 'mul ', 'norm'],
+    'PSD preserves subtract/multiply/normal blend modes',
+  );
+  assert.deepEqual(
+    embedPsdSummary.layers.map(({ opacity }) => Math.round(opacity * 255)),
+    [204, 255, 255],
+    'PSD preserves embedded layer opacity',
+  );
+  assert.deepEqual(
+    embedPsdSummary.layers.map(({ hidden }) => hidden),
+    [false, false, false],
+    'PSD preserves embedded visibility',
+  );
+  for (const layer of embedPsdSummary.layers) {
+    assert.deepEqual(
+      [layer.top, layer.left, layer.bottom, layer.right],
+      [0, 0, 360, 480],
+      'Embedded PSD layer bounds cover the native document',
+    );
+    assert.deepEqual(layer.channelIds, [-1, 0, 1, 2], 'Embedded PSD layer channel IDs');
+    assert.ok(layer.channelLengths.every((length) => length > 2), 'Embedded PSD channel lengths');
+  }
 
   const embedValidationErrors = await page.evaluate(async () => {
     const { createCanvasStudio } = await import('./js/widget-api.js');
@@ -1813,6 +2161,39 @@ try {
     }
     URL.revokeObjectURL(url);
 
+    const jsonText = await studio.exportJSON();
+    const jsonLayers = JSON.parse(jsonText).layers;
+    const jsonTextLayer = jsonLayers.find((layer) => layer.kind === 'text');
+    if (!jsonTextLayer) throw new Error('JSON export contains the text layer');
+    if (jsonTextLayer.format !== 'png') throw new Error('JSON text layer format must be png');
+    if (/[+/=]/.test(jsonTextLayer.binaryBase64Url)) {
+      throw new Error('JSON text layer uses unpadded base64url');
+    }
+    let jsonTextBase64 = jsonTextLayer.binaryBase64Url.replace(/-/g, '+').replace(/_/g, '/');
+    jsonTextBase64 += '='.repeat((4 - (jsonTextBase64.length % 4)) % 4);
+    const jsonTextBinary = atob(jsonTextBase64);
+    const jsonTextBytes = new Uint8Array(jsonTextBinary.length);
+    for (let index = 0; index < jsonTextBinary.length; index += 1) {
+      jsonTextBytes[index] = jsonTextBinary.charCodeAt(index);
+    }
+    const jsonTextUrl = URL.createObjectURL(new Blob([jsonTextBytes], { type: 'image/png' }));
+    const jsonTextImage = new Image();
+    jsonTextImage.src = jsonTextUrl;
+    await jsonTextImage.decode();
+    const jsonTextCanvas = document.createElement('canvas');
+    jsonTextCanvas.width = jsonTextImage.width;
+    jsonTextCanvas.height = jsonTextImage.height;
+    const jsonTextContext = jsonTextCanvas.getContext('2d');
+    jsonTextContext.drawImage(jsonTextImage, 0, 0);
+    const jsonTextData = jsonTextContext.getImageData(0, 0, jsonTextImage.width, jsonTextImage.height).data;
+    let jsonTextRed = 0;
+    let jsonTextDark = 0;
+    for (let index = 0; index < jsonTextData.length; index += 4) {
+      if (jsonTextData[index] > 200 && jsonTextData[index + 1] < 120 && jsonTextData[index + 2] < 120) jsonTextRed += 1;
+      if (jsonTextData[index] < 90 && jsonTextData[index + 1] < 90 && jsonTextData[index + 2] < 90) jsonTextDark += 1;
+    }
+    URL.revokeObjectURL(jsonTextUrl);
+
     const shadow = host.shadowRoot;
     const textLayer = profile.layers.find((layer) => layer.kind === 'text');
     return {
@@ -1850,6 +2231,9 @@ try {
       pngHeight: image.height,
       pngRed,
       pngDark,
+      jsonText,
+      jsonTextRed,
+      jsonTextDark,
       activePill: shadow.getElementById('active-layer-pill').textContent,
       controlsHidden: shadow.getElementById('text-controls').hidden,
       contentInput: shadow.getElementById('text-content').value,
@@ -1936,6 +2320,35 @@ try {
   assert.equal(embedText.pngHeight, 240);
   assert.ok(embedText.pngRed > 0, 'PNG export rasterizes and composites the text fill');
   assert.ok(embedText.pngDark > 0, 'PNG export rasterizes and composites the text stroke');
+
+  assert.equal(typeof embedText.jsonText, 'string', 'Text profile exportJSON resolves to JSON text');
+  const embedTextJson = JSON.parse(embedText.jsonText);
+  assert.deepEqual(
+    { width: embedTextJson.width, height: embedTextJson.height, layerCount: embedTextJson.layerCount },
+    { width: 320, height: 240, layerCount: 2 },
+    'Text profile JSON header',
+  );
+  assert.deepEqual(
+    embedTextJson.layers.map(({ name, kind }) => ({ name, kind })),
+    [
+      { name: '背景', kind: 'paint' },
+      { name: '文字', kind: 'text' },
+    ],
+    'Text profile JSON layers include rasterized text layer',
+  );
+  assert.deepEqual(
+    embedTextJson.layers.map(({ format }) => format),
+    ['png', 'png'],
+    'Text profile JSON layer formats',
+  );
+  for (let index = 0; index < embedTextJson.layers.length; index += 1) {
+    const layerPng = decodeBase64Url(embedTextJson.layers[index].binaryBase64Url);
+    const layerDimensions = pngDimensions(layerPng);
+    assert.equal(layerDimensions.width, 320, `Text profile JSON layer ${index} width`);
+    assert.equal(layerDimensions.height, 240, `Text profile JSON layer ${index} height`);
+  }
+  assert.ok(embedText.jsonTextRed > 0, 'JSON text layer PNG rasterizes the text fill');
+  assert.ok(embedText.jsonTextDark > 0, 'JSON text layer PNG rasterizes the text stroke');
 
   const embedTextCleanup = await page.evaluate(() => {
     window.__embedTextStudio.destroy();

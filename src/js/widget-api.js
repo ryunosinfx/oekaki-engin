@@ -6,8 +6,13 @@
  * loads the same CSS/UI modules used by the standalone page, and mounts an
  * independent app instance inside that container.
  *
- * `exportPNG()` resolves to encoded PNG bytes as Uint8Array. `exportRGBA()`
- * synchronously returns raw row-major RGBA pixels as Uint8Array.
+ * The controller returns the same composite through three binary formats:
+ * `exportRGBA()` synchronously returns raw row-major RGBA pixels as Uint8Array,
+ * `exportPNG()` resolves to encoded PNG bytes as Uint8Array, and `exportPSD()`
+ * synchronously returns an Adobe Photoshop PSD (version 1) with every layer
+ * retained (name, stack order, visibility, opacity, blend mode and rasterized
+ * text content). `exportJSON()` resolves to a JSON string whose `layers` array
+ * carries each layer's `format` (`png`) and unpadded `binaryBase64Url` bytes.
  */
 
 import { mountStudio } from './app.js';
@@ -71,6 +76,8 @@ const ownedShadowRoots = new WeakSet();
  *   shadowRoot: ShadowRoot,
  *   exportPNG: () => Promise<Uint8Array>,
  *   exportRGBA: () => Uint8Array,
+ *   exportPSD: () => Uint8Array,
+ *   exportJSON: () => Promise<string>,
  *   getProfile: () => object, // includes each layer's kind and, for text layers, its SVG-equivalent model and svg markup
  *   destroy: () => void
  * }}
@@ -151,6 +158,8 @@ export function createCanvasStudio(options) {
       shadowRoot,
       exportPNG: () => app.exportPNG(),
       exportRGBA: () => app.exportRGBA(),
+      exportPSD: () => app.exportPSD(),
+      exportJSON: () => app.exportJSON(),
       getProfile: () => app.getProfile(),
       destroy: () => {
         if (destroyed) return;
