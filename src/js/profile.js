@@ -22,6 +22,12 @@ import {
   validateCanvasSize,
 } from './config.js';
 import { normalizeTextItem } from './svg-text.js';
+import { normalizeCustomTone, normalizeTone } from './tone.js';
+import {
+  normalizeBrushPresets,
+  normalizeEraserPresets,
+} from './presets.js';
+import { DEFAULT_ZOOM, MAX_ZOOM, MIN_ZOOM } from './zoom.js';
 
 const BLEND_MODES = Object.values(LAYER_BLEND_MODES).reduce((map, entry) => {
   map.set(entry.value, entry.value);
@@ -29,7 +35,7 @@ const BLEND_MODES = Object.values(LAYER_BLEND_MODES).reduce((map, entry) => {
   return map;
 }, new Map());
 
-const TOOLS = new Set(['brush', 'eraser', 'lasso', 'color-select']);
+const TOOLS = new Set(['brush', 'eraser', 'lasso', 'color-select', 'layer-move']);
 const MAX_LAYER_NAME_LENGTH = 40;
 
 /**
@@ -78,6 +84,8 @@ export function resolveImageSize(imageSize = DEFAULT_CANVAS_SIZE) {
  *     opacity?: number,
  *     visible?: boolean,
  *     fill?: string | null,
+ *     offsetX?: number,
+ *     offsetY?: number,
  *     kind?: 'paint' | 'text',
  *     text?: {
  *       content?: string,
@@ -89,6 +97,29 @@ export function resolveImageSize(imageSize = DEFAULT_CANVAS_SIZE) {
  *   activeLayer?: number | string,
  *   palette?: Array<string | { value: string, name?: string }>,
  *   color?: string,
+ *   tone?: {
+ *     pattern?: string,
+ *     density?: number,
+ *     foreground?: string,
+ *     background?: string,
+ *     custom?: {
+ *       name?: string,
+ *       dotSize?: number,
+ *       spacing?: number,
+ *       gradientStart?: number,
+ *       gradientEnd?: number,
+ *       gradientAngle?: number
+ *     }
+ *   },
+ *   customTones?: Array<{
+ *     name?: string,
+ *     dotSize?: number,
+ *     spacing?: number,
+ *     gradientStart?: number,
+ *     gradientEnd?: number,
+ *     gradientAngle?: number
+ *   }>,
+ *   toneSelected?: boolean,
  *   brushSize?: number,
  *   colorBoundary?: number,
  *   tool?: string
@@ -102,15 +133,29 @@ export function resolveImageSize(imageSize = DEFAULT_CANVAS_SIZE) {
  *     opacity: number,
  *     visible: boolean,
  *     fill: string | null,
+ *     offsetX: number,
+ *     offsetY: number,
  *     kind: 'paint' | 'text',
  *     text: object | null
  *   }>,
  *   activeLayerIndex: number,
  *   palette: Array<{ value: string, name: string }>,
  *   color: string,
+ *   tone: {
+ *     pattern: string,
+ *     density: number,
+ *     foreground: string,
+ *     background: string,
+ *     custom: object | null
+ *   },
+ *   toneSelected: boolean,
+ *   customTones: Array<object>,
  *   brushSize: number,
+ *   brushPresets: Array<{name: string, size: number, color: string}>,
+ *   eraserPresets: Array<{name: string, size: number, color: string}>,
+ *   zoom: number,
  *   colorBoundary: number,
- *   tool: 'brush' | 'eraser' | 'lasso' | 'color-select'
+ *   tool: 'brush' | 'eraser' | 'lasso' | 'color-select' | 'layer-move'
  * }}
  */
 export function normalizeProfile(profile, imageSize = DEFAULT_CANVAS_SIZE) {
@@ -143,6 +188,20 @@ export function normalizeProfile(profile, imageSize = DEFAULT_CANVAS_SIZE) {
     MAX_BRUSH_SIZE,
     'profile.brushSize',
   );
+  const brushPresets = normalizeBrushPresets(profile.brushPresets, {
+    strict: profile.brushPresets !== undefined,
+    prefix: 'profile.brushPresets',
+  });
+  const eraserPresets = normalizeEraserPresets(profile.eraserPresets, {
+    strict: profile.eraserPresets !== undefined,
+    prefix: 'profile.eraserPresets',
+  });
+
+  const zoomValue = profile.zoom ?? DEFAULT_ZOOM;
+  if (!Number.isInteger(zoomValue) || zoomValue < MIN_ZOOM || zoomValue > MAX_ZOOM) {
+    throw new RangeError(`profile.zoom must be an integer from ${MIN_ZOOM} to ${MAX_ZOOM}.`);
+  }
+
   const colorBoundary = resolveBoundedInteger(
     profile.colorBoundary ?? DEFAULT_COLOR_BOUNDARY,
     MIN_COLOR_BOUNDARY,
@@ -150,10 +209,30 @@ export function normalizeProfile(profile, imageSize = DEFAULT_CANVAS_SIZE) {
     'profile.colorBoundary',
   );
 
+  const tone = normalizeTone(profile.tone, { strict: profile.tone !== undefined });
+
+  let customTones = [];
+  if (profile.customTones !== undefined) {
+    if (!Array.isArray(profile.customTones)) {
+      throw new TypeError('profile.customTones must be an array.');
+    }
+    customTones = profile.customTones.map((entry, index) =>
+      normalizeCustomTone(entry, {
+        strict: true,
+        prefix: `profile.customTones[${index}]`,
+      }),
+    );
+  }
+
+  const toneSelected = profile.toneSelected ?? false;
+  if (typeof toneSelected !== 'boolean') {
+    throw new TypeError('profile.toneSelected must be a boolean.');
+  }
+
   const tool = profile.tool ?? 'brush';
   if (!TOOLS.has(tool)) {
     throw new TypeError(
-      'profile.tool must be one of "brush", "eraser", "lasso", or "color-select".',
+      'profile.tool must be one of "brush", "eraser", "lasso", "color-select", or "layer-move".',
     );
   }
 
@@ -162,7 +241,13 @@ export function normalizeProfile(profile, imageSize = DEFAULT_CANVAS_SIZE) {
     activeLayerIndex,
     palette,
     color,
+    tone,
+    toneSelected,
+    customTones,
     brushSize,
+    brushPresets,
+    eraserPresets,
+    zoom: zoomValue,
     colorBoundary,
     tool,
   };
@@ -203,6 +288,13 @@ function normalizeLayer(rawLayer, index, imageSize) {
     );
   }
 
+  const editLocked = rawLayer.editLocked ?? false;
+  if (typeof editLocked !== 'boolean') {
+    throw new TypeError(
+      `profile.layers[${index}].editLocked must be a boolean.`,
+    );
+  }
+
   const fixedColor = rawLayer.fixedColor === undefined
     ? DEFAULT_LAYER_FIXED_COLOR
     : normalizeRequiredColor(rawLayer.fixedColor, `profile.layers[${index}].fixedColor`);
@@ -233,6 +325,25 @@ function normalizeLayer(rawLayer, index, imageSize) {
     throw new TypeError(`profile.layers[${index}].visible must be a boolean.`);
   }
 
+  const offsetLimitX = Math.max(0, imageSize.width - 1);
+  const offsetLimitY = Math.max(0, imageSize.height - 1);
+  const offsetX = rawLayer.offsetX === undefined
+    ? 0
+    : resolveBoundedInteger(
+      rawLayer.offsetX,
+      -offsetLimitX,
+      offsetLimitX,
+      `profile.layers[${index}].offsetX`,
+    );
+  const offsetY = rawLayer.offsetY === undefined
+    ? 0
+    : resolveBoundedInteger(
+      rawLayer.offsetY,
+      -offsetLimitY,
+      offsetLimitY,
+      `profile.layers[${index}].offsetY`,
+    );
+
   let fill = null;
   if (Object.prototype.hasOwnProperty.call(rawLayer, 'fill')) {
     if (rawLayer.fill !== null) {
@@ -248,10 +359,13 @@ function normalizeLayer(rawLayer, index, imageSize) {
     name,
     blendMode,
     strokeColorLocked,
+    editLocked,
     fixedColor,
     opacity,
     visible,
     fill,
+    offsetX,
+    offsetY,
     kind: rawKind,
     text,
   };

@@ -41,6 +41,7 @@ export class FloatingWindowManager {
     this._active = null;
     this._zCounter = this._windows.length;
     this._listeners = [];
+    this._minimizedStates = new Map();
 
     this._onPointerMove = this._handlePointerMove.bind(this);
     this._onPointerUp = this._handlePointerUp.bind(this);
@@ -63,6 +64,28 @@ export class FloatingWindowManager {
           type: 'pointerdown',
           handler: resizeHandler,
         });
+      }
+
+      const minimizeBtn = windowElement.querySelector('.window-minimize-btn');
+      if (minimizeBtn) {
+        const handler = (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          this.minimize(windowElement);
+        };
+        minimizeBtn.addEventListener('click', handler);
+        this._listeners.push({ target: minimizeBtn, type: 'click', handler });
+      }
+
+      const restoreBtn = windowElement.querySelector('.window-restore-btn');
+      if (restoreBtn) {
+        const handler = (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          this.restore(windowElement);
+        };
+        restoreBtn.addEventListener('click', handler);
+        this._listeners.push({ target: restoreBtn, type: 'click', handler });
       }
 
       windowElement.style.zIndex = String(this._zCounter - this._windows.length + this._windows.indexOf(windowElement) + 1);
@@ -93,6 +116,70 @@ export class FloatingWindowManager {
     }
 
     this._finishActivePointer();
+  }
+
+  /** Collapse a window to its title bar while remembering its previous box. */
+  minimize(windowElement) {
+    if (!windowElement || windowElement.classList.contains('minimized')) return;
+    if (!this._bounds) {
+      this._syncBounds();
+      if (!this._bounds) return;
+    }
+
+    this._userModified = true;
+    const saved = {
+      left: this._left(windowElement),
+      top: this._top(windowElement),
+      width: this._width(windowElement),
+      height: this._height(windowElement),
+    };
+    this._minimizedStates.set(windowElement, saved);
+    windowElement.classList.add('minimized');
+    this._setWindowControlState(windowElement, true);
+    this._applyGeometry(
+      windowElement,
+      saved.left,
+      saved.top,
+      saved.width,
+      this._collapsedHeight(windowElement),
+    );
+    this._bringToFront(windowElement);
+    this._clampWindowToBounds(windowElement);
+  }
+
+  /** Restore a minimized window to the box it had before minimization. */
+  restore(windowElement) {
+    if (!windowElement || !windowElement.classList.contains('minimized')) return;
+    const saved = this._minimizedStates.get(windowElement) ?? {
+      left: this._left(windowElement),
+      top: this._top(windowElement),
+      width: this._width(windowElement),
+      height: this._height(windowElement),
+    };
+
+    this._userModified = true;
+    windowElement.classList.remove('minimized');
+    this._minimizedStates.delete(windowElement);
+    this._setWindowControlState(windowElement, false);
+    this._applyGeometry(windowElement, saved.left, saved.top, saved.width, saved.height);
+    this._bringToFront(windowElement);
+    if (this._bounds) this._clampWindowToBounds(windowElement);
+  }
+
+  _setWindowControlState(windowElement, minimized) {
+    const minimizeBtn = windowElement.querySelector('.window-minimize-btn');
+    const restoreBtn = windowElement.querySelector('.window-restore-btn');
+    if (minimizeBtn) minimizeBtn.hidden = minimized;
+    if (restoreBtn) restoreBtn.hidden = !minimized;
+  }
+
+  _collapsedHeight(windowElement) {
+    const titlebar = windowElement.querySelector('.window-titlebar');
+    if (!titlebar) return Math.min(this.minHeight, this._bounds?.height ?? this.minHeight);
+    const rect = titlebar.getBoundingClientRect();
+    // Include the floating window's top/bottom border so the title bar fills
+    // the collapsed window exactly.
+    return Math.max(1, rect.height + 2);
   }
 
   /**
@@ -130,10 +217,12 @@ export class FloatingWindowManager {
     const paletteWindow = this._windowById('window-palette');
     const toolsWindow = this._windowById('window-tools');
     const layersWindow = this._windowById('window-layers');
+    const minimapWindow = this._windowById('window-minimap');
 
     const paletteDefault = this._defaultSize(paletteWindow, 360, 334);
     const toolsDefault = this._defaultSize(toolsWindow, 380, 370);
     const layersDefault = this._defaultSize(layersWindow, 380, 474);
+    const minimapDefault = this._defaultSize(minimapWindow, 220, 230);
 
     if (width < NARROW_LAYOUT_WIDTH) {
       const usableWidth = Math.max(1, width - pad * 2);
@@ -175,6 +264,36 @@ export class FloatingWindowManager {
           this._applyGeometry(layersWindow, pad, pad, layersWidth, clampedHeight);
         }
       }
+
+      if (minimapWindow) {
+        const remainingWidth = usableWidth - layersWidth - gap;
+        const hasBottomRow = availableHeight >= Math.min(this.minHeight, height);
+        if (hasBottomRow && remainingWidth >= this.minWidth) {
+          const minimapWidth = Math.min(minimapDefault.width, remainingWidth);
+          // Right-align the minimap beneath the tools window so its body
+          // overlaps as little of the canvas (and its lower-right drawing
+          // area) as possible while remaining beside the layers window.
+          this._applyGeometry(
+            minimapWindow,
+            width - pad - minimapWidth,
+            layersTop,
+            minimapWidth,
+            Math.min(minimapDefault.height, availableHeight),
+          );
+        } else {
+          // Extremely narrow stages: keep the minimap inside the bounds and
+          // allow it to overlap; the user can minimize or move either window.
+          const minimapWidth = Math.min(minimapDefault.width, Math.max(1, usableWidth));
+          const minimapTop = pad;
+          this._applyGeometry(
+            minimapWindow,
+            Math.max(pad, width - pad - minimapWidth),
+            minimapTop,
+            minimapWidth,
+            Math.max(1, Math.min(minimapDefault.height, height - pad * 2)),
+          );
+        }
+      }
       return;
     }
 
@@ -186,6 +305,21 @@ export class FloatingWindowManager {
 
     this._applyGeometry(paletteWindow, pad, pad, paletteWidth, paletteHeight);
     this._applyGeometry(toolsWindow, width - pad - toolsWidth, pad, toolsWidth, toolsHeight);
+
+    if (minimapWindow) {
+      const paletteRight = pad + paletteWidth;
+      const toolsLeft = width - pad - toolsWidth;
+      const gapWidth = toolsLeft - paletteRight;
+      const minimapWidth = Math.min(minimapDefault.width, Math.max(1, gapWidth));
+      const minimapLeft = paletteRight + Math.max(0, (gapWidth - minimapWidth) / 2);
+      this._applyGeometry(
+        minimapWindow,
+        minimapLeft,
+        pad,
+        minimapWidth,
+        Math.min(minimapDefault.height, Math.max(this.minHeight, height - pad * 2)),
+      );
+    }
 
     if (!layersWindow) return;
 
@@ -260,15 +394,17 @@ export class FloatingWindowManager {
     const width = this._width(windowElement);
     const height = this._height(windowElement);
 
+    const minimized = windowElement.classList.contains('minimized');
     const minWidth = Math.min(this.minWidth, bounds.width);
     const minHeight = Math.min(this.minHeight, bounds.height);
     const clampedWidth = Math.max(
       Math.min(minWidth, bounds.width),
       Math.min(width, bounds.width),
     );
+    const requestedHeight = minimized ? this._collapsedHeight(windowElement) : height;
     const clampedHeight = Math.max(
-      Math.min(minHeight, bounds.height),
-      Math.min(height, bounds.height),
+      minimized ? 1 : Math.min(minHeight, bounds.height),
+      Math.min(requestedHeight, bounds.height),
     );
 
     const clampedLeft = Math.max(0, Math.min(left, bounds.width - clampedWidth));

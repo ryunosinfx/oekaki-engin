@@ -13,6 +13,7 @@
 import { MAX_BRUSH_SIZE, normalizeHexColor } from './config.js';
 import { BRUSH_MODE, ERASER_MODE, Stroke, StrokeRenderer } from './stroke.js';
 import { SELECTION_COLOR, forEachSpanInRows } from './selection.js';
+import { normalizeTone, toneMaskPixel } from './tone.js';
 
 export class StrokeEngine {
   /**
@@ -22,7 +23,12 @@ export class StrokeEngine {
    *   layerManager: import('./layers.js').LayerManager,
    *   renderer: import('./renderer.js').CanvasRenderer,
    *   history: import('./history.js').HistoryManager,
-   *   getStyle: () => {color: string, width: number, tool: 'brush' | 'eraser'},
+   *   getStyle: () => {
+   *     color: string,
+   *     tone?: {pattern?: string, density?: number, foreground?: string, background?: string} | null,
+   *     width: number,
+   *     tool: 'brush' | 'eraser'
+   *   },
    *   mapPointer?: (event: PointerEvent) => {x: number, y: number},
    *   onCommit?: (info: {stroke: Stroke, layerId: string}) => void
    * }} options
@@ -55,6 +61,8 @@ export class StrokeEngine {
 
     this._pointerId = null;
     this._points = [];
+    this._offsetX = 0;
+    this._offsetY = 0;
     this._activeLayerId = null;
     this._style = null;
 
@@ -85,6 +93,8 @@ export class StrokeEngine {
     this._releaseCapture();
     this._pointerId = null;
     this._points = [];
+    this._offsetX = 0;
+    this._offsetY = 0;
     this._style = null;
     this._activeLayerId = null;
     this.renderer.clearPreview();
@@ -109,11 +119,15 @@ export class StrokeEngine {
     const layer = layerId ? this.layerManager.getLayer(layerId) : null;
     if (!layer) return;
 
-    // Text layers are moved by TextMoveEngine and do not accept brush strokes.
+    // Edit-locked layers and text layers do not accept brush strokes.
+    if (layer.editLocked) return;
     if (layer.kind === 'text') return;
 
     const requested = this.getStyle();
-    if (requested?.tool === 'lasso' || requested?.tool === 'color-select') {
+    if (
+      requested?.tool !== 'brush'
+      && requested?.tool !== 'eraser'
+    ) {
       return;
     }
 
@@ -124,9 +138,19 @@ export class StrokeEngine {
 
     this._pointerId = event.pointerId;
     this._activeLayerId = layer.id;
-    this._points = [this._toPoint(event)];
+    this._offsetX = layer.offsetX;
+    this._offsetY = layer.offsetY;
+    const documentPoint = this._toPoint(event);
+    this._points = [{
+      x: documentPoint.x - this._offsetX,
+      y: documentPoint.y - this._offsetY,
+    }];
+    const tone = requested?.tool === 'eraser' || !requested?.tone
+      ? null
+      : normalizeTone(requested.tone);
     this._style = {
-      color: normalizeHexColor(requested?.color, '#111827'),
+      color: tone ? tone.foreground : normalizeHexColor(requested?.color, '#111827'),
+      tone,
       width,
       mode: requested?.tool === 'eraser' ? ERASER_MODE : 'source-over',
     };
@@ -152,7 +176,11 @@ export class StrokeEngine {
     let changed = false;
 
     for (const sample of events) {
-      const point = this._toPoint(sample);
+      const documentPoint = this._toPoint(sample);
+      const point = {
+        x: documentPoint.x - this._offsetX,
+        y: documentPoint.y - this._offsetY,
+      };
       const last = this._points[this._points.length - 1];
       if (last && Math.abs(point.x - last.x) < 0.01 && Math.abs(point.y - last.y) < 0.01) {
         continue;
@@ -190,6 +218,8 @@ export class StrokeEngine {
     this._activeLayerId = null;
     this._style = null;
     this._points = [];
+    this._offsetX = 0;
+    this._offsetY = 0;
     this._releaseCapture(pointerId);
 
     this.renderer.clearPreview();
@@ -201,6 +231,7 @@ export class StrokeEngine {
 
     const stroke = new Stroke(points, {
       color: style.color,
+      tone: style.tone,
       width: style.width,
       mode: style.mode,
     });
@@ -229,11 +260,13 @@ export class StrokeEngine {
       label,
       redo: () => {
         this._applyStroke(layer.ctx, stroke, selectionAtCommit);
+        layer.markRasterChanged();
         this.renderer.clearPreview();
         this.renderer.requestComposite();
       },
       undo: () => {
         layer.ctx.putImageData(patch.imageData, patch.x, patch.y);
+        layer.markRasterChanged();
         this.renderer.clearPreview();
         this.renderer.requestComposite();
       },
@@ -277,6 +310,11 @@ export class StrokeEngine {
    * @param {object | null} selection
    */
   _applyStroke(ctx, stroke, selection) {
+    if (stroke.tone) {
+      this._applyToneStroke(ctx, stroke, selection);
+      return;
+    }
+
     if (!selection) {
       StrokeRenderer.draw(ctx, stroke);
       return;
@@ -340,6 +378,115 @@ export class StrokeEngine {
     }
   }
 
+  /**
+   * Rasterize a tone stroke in its patch. First draw the smooth stroke path as
+   * an alpha mask, intersect it with lasso/color-range selections through the
+   * mask scratch canvas, then replace masked pixels with the two tone colors
+   * using document coordinates. Erasing uses the same shape mask so choosing a
+   * tone does not change the eraser's transparentization.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {Stroke} stroke
+   * @param {object | null} selection
+   */
+  _applyToneStroke(ctx, stroke, selection) {
+    if (!stroke.tone) return;
+
+    const rect = StrokeRenderer.getPatchRect(
+      stroke,
+      this.layerManager.width,
+      this.layerManager.height,
+    );
+    if (!rect) return;
+
+    this._ensureScratch(rect.width, rect.height);
+
+    const shapeCtx = this._strokeScratchCtx;
+    const maskCtx = this._maskScratchCtx;
+
+    shapeCtx.clearRect(0, 0, rect.width, rect.height);
+    shapeCtx.save();
+    shapeCtx.translate(-rect.x, -rect.y);
+    StrokeRenderer.draw(shapeCtx, stroke, BRUSH_MODE);
+    shapeCtx.restore();
+
+    if (selection) {
+      maskCtx.clearRect(0, 0, rect.width, rect.height);
+      maskCtx.fillStyle = '#000000';
+
+      if (selection.kind === 'lasso') {
+        maskCtx.save();
+        maskCtx.translate(-rect.x, -rect.y);
+        maskCtx.beginPath();
+        maskCtx.moveTo(selection.points[0].x, selection.points[0].y);
+        for (let index = 1; index < selection.points.length; index += 1) {
+          maskCtx.lineTo(selection.points[index].x, selection.points[index].y);
+        }
+        maskCtx.closePath();
+        maskCtx.fill();
+        maskCtx.restore();
+      } else if (selection.kind === 'color') {
+        forEachSpanInRows(
+          selection,
+          rect.y,
+          rect.y + rect.height,
+          (y, spanStart, spanEnd) => {
+            const clippedStart = Math.max(rect.x, spanStart);
+            const clippedEnd = Math.min(rect.x + rect.width - 1, spanEnd);
+            if (clippedEnd < clippedStart) return;
+            maskCtx.fillRect(
+              clippedStart - rect.x,
+              y - rect.y,
+              clippedEnd - clippedStart + 1,
+              1,
+            );
+          },
+        );
+      }
+
+      shapeCtx.save();
+      shapeCtx.globalCompositeOperation = 'destination-in';
+      shapeCtx.drawImage(this._maskScratch, 0, 0);
+      shapeCtx.restore();
+    }
+
+    if (stroke.mode === ERASER_MODE) {
+      ctx.save();
+      ctx.globalCompositeOperation = ERASER_MODE;
+      ctx.drawImage(this._strokeScratch, rect.x, rect.y);
+      ctx.restore();
+      return;
+    }
+
+    const imageData = shapeCtx.getImageData(0, 0, rect.width, rect.height);
+    const foreground = toneHexToRgb(stroke.tone.foreground);
+    const background = toneHexToRgb(stroke.tone.background);
+    const documentSize = {
+      width: this.layerManager.width,
+      height: this.layerManager.height,
+    };
+
+    for (let localY = 0; localY < rect.height; localY += 1) {
+      const documentY = rect.y + localY;
+      for (let localX = 0; localX < rect.width; localX += 1) {
+        const offset = (localY * rect.width + localX) * 4;
+        const color = toneMaskPixel(rect.x + localX, documentY, stroke.tone, documentSize)
+          ? foreground
+          : background;
+        imageData.data[offset] = color[0];
+        imageData.data[offset + 1] = color[1];
+        imageData.data[offset + 2] = color[2];
+        // Preserve the stroke shape's alpha (including selection and edge AA).
+      }
+    }
+
+    shapeCtx.putImageData(imageData, 0, 0);
+
+    ctx.save();
+    ctx.globalCompositeOperation = BRUSH_MODE;
+    ctx.drawImage(this._strokeScratch, rect.x, rect.y);
+    ctx.restore();
+  }
+
   _clipPolygon(ctx, points) {
     ctx.beginPath();
     ctx.moveTo(points[0].x, points[0].y);
@@ -384,4 +531,13 @@ export class StrokeEngine {
       // Ignore capture errors; the pointer has already been released.
     }
   }
+}
+
+function toneHexToRgb(value) {
+  const normalized = normalizeHexColor(value, '#000000');
+  return [
+    Number.parseInt(normalized.slice(1, 3), 16),
+    Number.parseInt(normalized.slice(3, 5), 16),
+    Number.parseInt(normalized.slice(5, 7), 16),
+  ];
 }

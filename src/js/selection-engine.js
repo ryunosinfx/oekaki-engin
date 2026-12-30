@@ -13,6 +13,7 @@ import {
   clampColorBoundary,
   createColorSelection,
   createLassoSelection,
+  translateSelection,
 } from './selection.js';
 
 export class SelectionEngine {
@@ -41,6 +42,8 @@ export class SelectionEngine {
     this._pointerId = null;
     this._points = [];
     this._layerId = null;
+    this._offsetX = 0;
+    this._offsetY = 0;
 
     this._onPointerDown = this._handlePointerDown.bind(this);
     this._onPointerMove = this._handlePointerMove.bind(this);
@@ -68,6 +71,8 @@ export class SelectionEngine {
     this._pointerId = null;
     this._points = [];
     this._layerId = null;
+    this._offsetX = 0;
+    this._offsetY = 0;
     this.renderer.clearSelectionPreview();
   }
 
@@ -98,6 +103,14 @@ export class SelectionEngine {
     const layer = layerId ? this.layerManager.getLayer(layerId) : null;
     if (!layer) return;
 
+    if (layer.editLocked) {
+      this.onMessage?.(
+        '編集ロック中のレイヤーでは範囲選択できません。ロックを解除してください。',
+        { error: true },
+      );
+      return;
+    }
+
     if (layer.kind === 'text') {
       this.onMessage?.(
         'テキストレイヤーでは範囲選択できません。描画レイヤーを選択してください。',
@@ -108,7 +121,10 @@ export class SelectionEngine {
 
     this._pointerId = event.pointerId;
     this._layerId = layer.id;
-    this._points = [this._toPoint(event)];
+    this._offsetX = layer.offsetX;
+    this._offsetY = layer.offsetY;
+    const point = this._toPoint(event);
+    this._points = [{ x: point.x - this._offsetX, y: point.y - this._offsetY }];
 
     try {
       this.canvas.setPointerCapture(event.pointerId);
@@ -130,7 +146,11 @@ export class SelectionEngine {
     let changed = false;
 
     for (const sample of samples) {
-      const point = this._toPoint(sample);
+      const documentPoint = this._toPoint(sample);
+      const point = {
+        x: documentPoint.x - this._offsetX,
+        y: documentPoint.y - this._offsetY,
+      };
       const last = this._points[this._points.length - 1];
       if (last && Math.abs(point.x - last.x) < 0.01 && Math.abs(point.y - last.y) < 0.01) {
         continue;
@@ -168,6 +188,8 @@ export class SelectionEngine {
     this._pointerId = null;
     this._layerId = null;
     this._points = [];
+    this._offsetX = 0;
+    this._offsetY = 0;
     this._releaseCapture(pointerId);
     this.renderer.clearSelectionPreview();
 
@@ -192,6 +214,13 @@ export class SelectionEngine {
     if (!layerId) return;
 
     const activeLayer = this.layerManager.getLayer(layerId);
+    if (activeLayer?.editLocked) {
+      this.onMessage?.(
+        '編集ロック中のレイヤーでは範囲選択できません。ロックを解除してください。',
+        { error: true },
+      );
+      return;
+    }
     if (activeLayer?.kind === 'text') {
       this.onMessage?.(
         'テキストレイヤーでは範囲選択できません。描画レイヤーを選択してください。',
@@ -224,7 +253,10 @@ export class SelectionEngine {
       return;
     }
 
-    this._commitSelection(selection, layerId);
+    // Composite pixels and clicks are in document coordinates; store the mask
+    // in the active paint layer's local raster coordinates.
+    const localSelection = translateSelection(selection, -activeLayer.offsetX, -activeLayer.offsetY);
+    this._commitSelection(localSelection, layerId);
   }
 
   _commitSelection(selection, layerId) {

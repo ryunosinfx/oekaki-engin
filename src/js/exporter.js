@@ -68,7 +68,7 @@ export function exportPsdBytes(layerManager) {
   const compositeCanvas = createCompositeCanvas(layerManager);
   const layers = layerManager.layers.map((layer) => ({
     name: layer.name,
-    canvas: layer.getRenderCanvas(),
+    canvas: layer.getAlignedRenderCanvas(),
     visible: layer.visible,
     opacity: layer.opacity,
     blendMode: layer.blendMode,
@@ -128,7 +128,7 @@ export async function exportJsonLayers(layerManager) {
 
   for (let index = 0; index < layerManager.layers.length; index += 1) {
     const layer = layerManager.layers[index];
-    const pngBytes = await layerCanvasPngBytes(layer.getRenderCanvas());
+    const pngBytes = await layerCanvasPngBytes(layer.getAlignedRenderCanvas());
     layers.push({
       index,
       name: layer.name,
@@ -136,6 +136,8 @@ export async function exportJsonLayers(layerManager) {
       blendMode: layer.blendMode,
       opacity: layer.opacity,
       visible: layer.visible,
+      offsetX: layer.offsetX,
+      offsetY: layer.offsetY,
       format: 'png',
       binaryBase64Url: bytesToBase64Url(pngBytes),
     });

@@ -2,11 +2,14 @@
  * Stroke data and rendering helpers.
  *
  * A stroke only stores its path and style; the target canvas holds the pixels.
- * The renderer draws smooth, round-capped paths and can also compute the small
- * bounding region needed to snapshot pixels for UNDO.
+ * `StrokeRenderer.draw` paints a solid smooth, round-capped path and computes
+ * the small bounding region needed to snapshot pixels for UNDO. Tone strokes
+ * carry a normalized two-color screen-tone style; StrokeEngine rasterizes their
+ * path mask and applies the repeating pattern at document coordinates.
  */
 
 import { normalizeHexColor } from './config.js';
+import { normalizeTone } from './tone.js';
 
 export const BRUSH_MODE = 'source-over';
 export const ERASER_MODE = 'destination-out';
@@ -14,14 +17,22 @@ export const ERASER_MODE = 'destination-out';
 export class Stroke {
   /**
    * @param {ReadonlyArray<{x: number, y: number}>} points
-   * @param {{color?: string, width?: number, mode?: string}} [options]
+   * @param {{
+   *   color?: string,
+   *   tone?: {pattern?: string, density?: number, foreground?: string, background?: string} | null,
+   *   width?: number,
+   *   mode?: string
+   * }} [options]
    */
   constructor(points, options = {}) {
     this.points = Array.isArray(points)
       ? points.map((point) => ({ x: Number(point.x), y: Number(point.y) }))
       : [];
 
-    this.color = normalizeHexColor(options.color, '#000000');
+    this.tone = options.tone ? normalizeTone(options.tone) : null;
+    this.color = this.tone
+      ? this.tone.foreground
+      : normalizeHexColor(options.color, '#000000');
 
     const requestedWidth = Number(options.width);
     this.width = Number.isFinite(requestedWidth) ? Math.max(1, requestedWidth) : 1;

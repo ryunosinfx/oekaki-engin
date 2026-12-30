@@ -35,10 +35,13 @@ const ownedShadowRoots = new WeakSet();
  *       name?: string,
  *       blendMode?: 'normal' | 'multiply' | 'subtract' | 'そのまま' | '乗算' | '減算',
  *       strokeColorLocked?: boolean,
+ *       editLocked?: boolean,
  *       fixedColor?: string,
  *       opacity?: number,
  *       visible?: boolean,
  *       fill?: string | null,
+ *       offsetX?: number,
+ *       offsetY?: number,
  *       kind?: 'paint' | 'text',
  *       text?: {
  *         content?: string,
@@ -68,7 +71,7 @@ const ownedShadowRoots = new WeakSet();
  *     color?: string,
  *     brushSize?: number,
  *     colorBoundary?: number,
- *     tool?: 'brush' | 'eraser' | 'lasso' | 'color-select'
+ *     tool?: 'brush' | 'eraser' | 'lasso' | 'color-select' | 'layer-move'
  *   }
  * }} options
  * @returns {{
@@ -78,7 +81,7 @@ const ownedShadowRoots = new WeakSet();
  *   exportRGBA: () => Uint8Array,
  *   exportPSD: () => Uint8Array,
  *   exportJSON: () => Promise<string>,
- *   getProfile: () => object, // includes each layer's kind and, for text layers, its SVG-equivalent model and svg markup
+ *   getProfile: () => object, // includes each layer's kind, offsets, and, for text layers, its SVG-equivalent model and svg markup
  *   destroy: () => void
  * }}
  */

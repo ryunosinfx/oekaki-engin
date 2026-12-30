@@ -11,6 +11,27 @@ export const DEFAULT_BRUSH_SIZE = 8;
 export const MIN_BRUSH_SIZE = 1;
 export const MAX_BRUSH_SIZE = 128;
 
+/** Five editable brush/eraser size presets: name, diameter, and fixed color. */
+export const PRESET_COUNT = 5;
+export const MIN_PRESET_NAME_LENGTH = 1;
+export const MAX_PRESET_NAME_LENGTH = 24;
+
+export const DEFAULT_BRUSH_PRESETS = Object.freeze([
+  { name: '細', size: 2, color: '#111827' },
+  { name: '標準', size: 8, color: '#111827' },
+  { name: '中', size: 16, color: '#ef4444' },
+  { name: '太', size: 32, color: '#3b82f6' },
+  { name: '特大', size: 64, color: '#111827' },
+]);
+
+export const DEFAULT_ERASER_PRESETS = Object.freeze([
+  { name: '細', size: 2, color: '#94a3b8' },
+  { name: '標準', size: 8, color: '#94a3b8' },
+  { name: '中', size: 16, color: '#facc15' },
+  { name: '太', size: 32, color: '#f97316' },
+  { name: '特大', size: 64, color: '#ef4444' },
+]);
+
 export const HISTORY_LIMIT = 60;
 
 /** Standalone multi-image tabs are bounded to keep per-tab state manageable. */

@@ -107,7 +107,7 @@ export class TextMoveEngine {
     if (tool?.tool !== 'brush' && tool?.tool !== 'eraser') return;
 
     const layer = this.layerManager.getActiveLayer();
-    if (!layer || layer.kind !== 'text' || !layer.text) return;
+    if (!layer || layer.editLocked || layer.kind !== 'text' || !layer.text) return;
 
     this._pointerId = event.pointerId;
     this._layerId = layer.id;

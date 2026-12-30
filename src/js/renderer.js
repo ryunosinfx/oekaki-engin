@@ -36,12 +36,23 @@ export function drawComposite(ctx, layers, options = {}) {
   for (const layer of layers) {
     if (!layer.visible || layer.opacity <= 0) continue;
 
-    const sourceCanvas = preview && preview.layerId === layer.id
+    // Paint layers keep local raster coordinates and are positioned by their
+    // offset. Text layers already return a document-space render canvas that
+    // combines paint at its offset with text at the SVG model position.
+    const previewCanvas = preview && preview.layerId === layer.id
       ? preview.canvas
-      : layer.getRenderCanvas();
+      : null;
+    const sourceCanvas = previewCanvas
+      ?? (layer.kind === 'text' ? layer.getRenderCanvas() : layer.canvas);
+    const offsetX = previewCanvas !== null
+      ? layer.offsetX
+      : layer.kind === 'text' ? 0 : layer.offsetX;
+    const offsetY = previewCanvas !== null
+      ? layer.offsetY
+      : layer.kind === 'text' ? 0 : layer.offsetY;
 
     if (layer.blendMode === 'subtract') {
-      drawSubtractLayer(ctx, sourceCanvas, layer.opacity, width, height);
+      drawSubtractLayer(ctx, sourceCanvas, layer.opacity, width, height, offsetX, offsetY);
       ctx.globalCompositeOperation = 'source-over';
       ctx.globalAlpha = 1;
       continue;
@@ -51,7 +62,7 @@ export function drawComposite(ctx, layers, options = {}) {
       ? 'multiply'
       : 'source-over';
     ctx.globalAlpha = layer.opacity;
-    ctx.drawImage(sourceCanvas, 0, 0);
+    ctx.drawImage(sourceCanvas, offsetX, offsetY);
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1;
   }
@@ -67,42 +78,60 @@ export function drawComposite(ctx, layers, options = {}) {
  * @param {number} opacity
  * @param {number} width
  * @param {number} height
+ * @param {number} [offsetX]
+ * @param {number} [offsetY]
  */
-function drawSubtractLayer(ctx, sourceCanvas, opacity, width, height) {
+function drawSubtractLayer(ctx, sourceCanvas, opacity, width, height, offsetX = 0, offsetY = 0) {
   const sourceCtx = sourceCanvas.getContext('2d');
   if (!sourceCtx) return;
 
   const destination = ctx.getImageData(0, 0, width, height);
-  const source = sourceCtx.getImageData(0, 0, width, height);
+  const sourceWidth = sourceCanvas.width;
+  const sourceHeight = sourceCanvas.height;
+  const source = sourceCtx.getImageData(0, 0, sourceWidth, sourceHeight);
   const dst = destination.data;
   const src = source.data;
 
-  for (let offset = 0; offset < dst.length; offset += 4) {
-    const sourceAlpha = (src[offset + 3] / 255) * opacity;
-    if (sourceAlpha <= 0) continue;
+  // Source coordinates map to document coordinates through the layer offset.
+  // Only the intersecting region can affect the destination.
+  const sourceXStart = Math.max(0, -offsetX);
+  const sourceXEnd = Math.min(sourceWidth, width - offsetX);
+  const sourceYStart = Math.max(0, -offsetY);
+  const sourceYEnd = Math.min(sourceHeight, height - offsetY);
+  if (sourceXEnd <= sourceXStart || sourceYEnd <= sourceYStart) return;
 
-    const destinationAlpha = dst[offset + 3] / 255;
-    const resultAlpha = sourceAlpha + destinationAlpha * (1 - sourceAlpha);
-    const remainingDestination = (1 - sourceAlpha) * destinationAlpha;
+  for (let sourceY = sourceYStart; sourceY < sourceYEnd; sourceY += 1) {
+    const destinationY = sourceY + offsetY;
+    for (let sourceX = sourceXStart; sourceX < sourceXEnd; sourceX += 1) {
+      const destinationX = sourceX + offsetX;
+      const sourceOffset = (sourceY * sourceWidth + sourceX) * 4;
+      const destinationOffset = (destinationY * width + destinationX) * 4;
+      const sourceAlpha = (src[sourceOffset + 3] / 255) * opacity;
+      if (sourceAlpha <= 0) continue;
 
-    // The blend is only applied where both layers cover the pixel. Where the
-    // destination is transparent, the source keeps its own color.
-    for (let channel = 0; channel < 3; channel += 1) {
-      const sourceColor = src[offset + channel] / 255;
-      const destinationColor = dst[offset + channel] / 255;
-      const blended = Math.max(0, destinationColor - sourceColor);
+      const destinationAlpha = dst[destinationOffset + 3] / 255;
+      const resultAlpha = sourceAlpha + destinationAlpha * (1 - sourceAlpha);
+      const remainingDestination = (1 - sourceAlpha) * destinationAlpha;
 
-      const premultiplied =
-        sourceAlpha * (1 - destinationAlpha) * sourceColor
-        + sourceAlpha * destinationAlpha * blended
-        + remainingDestination * destinationColor;
+      // The blend is only applied where both layers cover the pixel. Where the
+      // destination is transparent, the source keeps its own color.
+      for (let channel = 0; channel < 3; channel += 1) {
+        const sourceColor = src[sourceOffset + channel] / 255;
+        const destinationColor = dst[destinationOffset + channel] / 255;
+        const blended = Math.max(0, destinationColor - sourceColor);
 
-      dst[offset + channel] = resultAlpha > 0
-        ? Math.round((premultiplied / resultAlpha) * 255)
-        : 0;
+        const premultiplied =
+          sourceAlpha * (1 - destinationAlpha) * sourceColor
+          + sourceAlpha * destinationAlpha * blended
+          + remainingDestination * destinationColor;
+
+        dst[destinationOffset + channel] = resultAlpha > 0
+          ? Math.round((premultiplied / resultAlpha) * 255)
+          : 0;
+      }
+
+      dst[destinationOffset + 3] = Math.round(resultAlpha * 255);
     }
-
-    dst[offset + 3] = Math.round(resultAlpha * 255);
   }
 
   ctx.putImageData(destination, 0, 0);
@@ -112,10 +141,11 @@ export class CanvasRenderer {
   /**
    * @param {{displayCanvas: HTMLCanvasElement, previewCanvas: HTMLCanvasElement, layerManager: import('./layers.js').LayerManager}} options
    */
-  constructor({ displayCanvas, previewCanvas, layerManager }) {
+  constructor({ displayCanvas, previewCanvas, layerManager, onComposite = null }) {
     this.displayCanvas = displayCanvas;
     this.previewCanvas = previewCanvas;
     this.layerManager = layerManager;
+    this.onComposite = typeof onComposite === 'function' ? onComposite : null;
 
     /** @type {{layerId: string, canvas: HTMLCanvasElement} | null} */
     this._preview = null;
@@ -165,9 +195,23 @@ export class CanvasRenderer {
     this.requestComposite();
   }
 
+  /** Cancel pending animation work and detach from the current layers. */
+  destroy() {
+    if (this._rafId !== null) {
+      if (typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(this._rafId);
+      }
+      this._rafId = null;
+    }
+    this.layerManager = null;
+    this._preview = null;
+    this._selectionPreview = null;
+    this.onComposite = null;
+  }
+
   /** Schedule a composite on the next animation frame. */
   requestComposite() {
-    if (this._rafId !== null) return;
+    if (!this.layerManager || this._rafId !== null) return;
 
     const raf = typeof window.requestAnimationFrame === 'function'
       ? window.requestAnimationFrame.bind(window)
@@ -175,25 +219,34 @@ export class CanvasRenderer {
 
     this._rafId = raf(() => {
       this._rafId = null;
-      this.compositeNow();
+      if (this.layerManager) this.compositeNow();
     });
   }
 
   /** Composite immediately. */
   compositeNow() {
+    if (!this.layerManager) return;
     const ctx = this.displayCanvas.getContext('2d');
     if (!ctx) return;
 
     drawComposite(ctx, this.layerManager.layers, { preview: this._preview });
 
     const activeLayer = this.layerManager.getActiveLayer();
+    const overlayOffsetX = activeLayer?.kind === 'text'
+      ? 0
+      : activeLayer?.offsetX ?? 0;
+    const overlayOffsetY = activeLayer?.kind === 'text'
+      ? 0
+      : activeLayer?.offsetY ?? 0;
+
     if (activeLayer?.selection) {
-      drawSelectionOverlay(ctx, activeLayer.selection, false);
+      drawSelectionOverlay(ctx, activeLayer.selection, false, overlayOffsetX, overlayOffsetY);
     }
 
     if (this._selectionPreview) {
-      drawSelectionOverlay(ctx, this._selectionPreview, true);
+      drawSelectionOverlay(ctx, this._selectionPreview, true, overlayOffsetX, overlayOffsetY);
     }
+    if (!this._preview) this.onComposite?.();
   }
 
   /**
@@ -215,10 +268,13 @@ export class CanvasRenderer {
   }
 }
 
-function drawSelectionOverlay(ctx, selection, temporary) {
+function drawSelectionOverlay(ctx, selection, temporary, offsetX = 0, offsetY = 0) {
   if (!selection) return;
 
   ctx.save();
+  // Selections are stored in layer-local coordinates so they move with the
+  // layer and rotate against its local raster.
+  ctx.translate(offsetX, offsetY);
 
   if (selection.kind === 'lasso') {
     const points = selection.points;

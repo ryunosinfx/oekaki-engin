@@ -115,6 +115,31 @@ export class HistoryManager {
     return this._redoStack[this._redoStack.length - 1]?.label ?? null;
   }
 
+  /**
+   * Replace the undo/redo stacks with already-built commands, without executing
+   * them. Used when restoring a persisted edit history.
+   * @param {Array<{label?: string, redo: Function, undo: Function}>} undoCommands
+   * @param {Array<{label?: string, redo: Function, undo: Function}>} [redoCommands]
+   */
+  restoreStacks(undoCommands = [], redoCommands = []) {
+    const normalize = (list) => {
+      if (!Array.isArray(list)) throw new TypeError('History stacks must be arrays.');
+      return list.map((command) => {
+        if (!command || typeof command.redo !== 'function' || typeof command.undo !== 'function') {
+          throw new TypeError('History commands need callable redo() and undo() functions.');
+        }
+        return {
+          label: typeof command.label === 'string' ? command.label : '操作',
+          redo: command.redo,
+          undo: command.undo,
+        };
+      });
+    };
+
+    this._undoStack = normalize(undoCommands);
+    this._redoStack = normalize(redoCommands);
+  }
+
   clear() {
     this._undoStack = [];
     this._redoStack = [];

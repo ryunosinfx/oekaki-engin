@@ -262,6 +262,47 @@ export function selectionBounds(selection, width, height) {
 }
 
 /** Clamp a color boundary threshold to the supported range. */
+/**
+ * Translate a selection in layer-local coordinates. Used when the active paint
+ * layer is offset: selections are created from document-space clicks/composite
+ * pixels and stored relative to the layer's local raster.
+ * @param {object | null} selection
+ * @param {number} dx
+ * @param {number} dy
+ */
+export function translateSelection(selection, dx, dy) {
+  if (!selection) return null;
+
+  if (selection.kind === 'lasso') {
+    return {
+      ...selection,
+      points: selection.points.map((point) => ({
+        x: point.x + dx,
+        y: point.y + dy,
+      })),
+    };
+  }
+
+  if (selection.kind === 'color') {
+    const spans = selection.spans.slice();
+    for (let index = 0; index < spans.length; index += 3) {
+      spans[index] += dy;
+      spans[index + 1] += dx;
+      spans[index + 2] += dx;
+    }
+    return {
+      ...selection,
+      seed: {
+        x: selection.seed.x + dx,
+        y: selection.seed.y + dy,
+      },
+      spans,
+    };
+  }
+
+  return selection;
+}
+
 export function clampColorBoundary(value) {
   const numeric = Number(value);
   if (!Number.isFinite(numeric)) return DEFAULT_COLOR_BOUNDARY;

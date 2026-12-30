@@ -281,6 +281,34 @@ try {
 
   await page.goto(BASE, { waitUntil: 'networkidle' });
 
+  async function clearOpfsWorkspace() {
+    await page.evaluate(async () => {
+      const studio = window.__canvasStudio;
+      if (studio) {
+        try {
+          await studio.flushStorage();
+        } catch {
+          // Continue clearing even if a pending save reports an error.
+        }
+        studio.destroy();
+      }
+      window.__canvasStudio = null;
+      await new Promise((resolve) => setTimeout(resolve, 40));
+
+      const root = await navigator.storage.getDirectory();
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        try {
+          await root.removeEntry('canvas-studio', { recursive: true });
+          return;
+        } catch (error) {
+          if (error?.name === 'NotFoundError') return;
+          if (attempt === 3) throw error;
+          await new Promise((resolve) => setTimeout(resolve, 80));
+        }
+      }
+    });
+  }
+
   async function nonWhiteCount() {
     return page.evaluate(() => {
       const canvas = document.getElementById('canvas');
@@ -302,6 +330,34 @@ try {
       const data = canvas.getContext('2d').getImageData(x, y, 1, 1).data;
       return Array.from(data);
     }, [px, py]);
+  }
+
+  async function toneCountsInRect(x, y, width, height) {
+    return page.evaluate(([left, top, rectWidth, rectHeight]) => {
+      const canvas = document.getElementById('canvas');
+      const data = canvas.getContext('2d').getImageData(left, top, rectWidth, rectHeight).data;
+      let red = 0;
+      let yellow = 0;
+      let other = 0;
+      for (let index = 0; index < data.length; index += 4) {
+        const r = data[index];
+        const g = data[index + 1];
+        const b = data[index + 2];
+        const a = data[index + 3];
+        if (a === 255 && r === 239 && g === 68 && b === 68) red += 1;
+        else if (a === 255 && r === 250 && g === 204 && b === 21) yellow += 1;
+        else other += 1;
+      }
+      return { red, yellow, other, total: rectWidth * rectHeight };
+    }, [x, y, width, height]);
+  }
+
+  async function setToneField(selector, value) {
+    await page.locator(selector).evaluate((element, next) => {
+      element.value = String(next);
+      element.dispatchEvent(new Event('input', { bubbles: true }));
+    }, value);
+    await page.waitForTimeout(80);
   }
 
   async function drawStroke(startLogical, endLogical, steps = 28) {
@@ -437,11 +493,47 @@ try {
     await page.waitForTimeout(60);
   }
 
-  async function drawEmbedStroke(startLogical, endLogical, steps = 20) {
-    const box = await page.locator('#embed-host #canvas').boundingBox();
+  async function openLayerSettings(rowSelector = '.layer-row.active') {
+    await page.locator(rowSelector).locator('[data-layer-action="settings"]').click();
+    await page.waitForTimeout(80);
+    assert.equal(
+      await page.locator('#layer-settings-dialog').evaluate((element) => element.open),
+      true,
+      'Layer settings sub-screen opens',
+    );
+  }
+
+  async function saveLayerSettings() {
+    await page.locator('#layer-settings-save').click();
+    await page.waitForTimeout(120);
+    assert.equal(
+      await page.locator('#layer-settings-dialog').evaluate((element) => element.open),
+      false,
+      'Layer settings sub-screen closes after save',
+    );
+  }
+
+  async function cancelLayerSettings() {
+    await page.locator('#layer-settings-cancel').click();
+    await page.waitForTimeout(80);
+    assert.equal(
+      await page.locator('#layer-settings-dialog').evaluate((element) => element.open),
+      false,
+      'Layer settings sub-screen closes after cancel',
+    );
+  }
+
+  async function drawEmbedStroke(
+    startLogical,
+    endLogical,
+    steps = 20,
+    canvasSelector = '#embed-host #canvas',
+  ) {
+    const canvasLocator = page.locator(canvasSelector);
+    const box = await canvasLocator.boundingBox();
     assert.ok(box && box.width > 0 && box.height > 0, 'Embedded canvas must be visible');
 
-    const canvas = await page.locator('#embed-host #canvas').evaluate((element) => ({
+    const canvas = await canvasLocator.evaluate((element) => ({
       width: element.width,
       height: element.height,
     }));
@@ -684,28 +776,107 @@ try {
   const withBlue = await nonWhiteCount();
   assert.ok(withBlue > afterRed, 'Blue stroke on the new layer adds pixels');
 
-  await page.locator('.layer-row').nth(1).locator('[data-layer-action="visibility"]').click();
+  /* ---------- Layer-unit movement mode (drag, arrows, undo/redo) ---------- */
+  await page.locator('#layer-move-mode-btn').click();
+  await page.waitForTimeout(50);
+  assert.equal(
+    await page.locator('#layer-move-mode-btn').getAttribute('aria-pressed'),
+    'true',
+    'Layer move mode button reports pressed',
+  );
+  assert.equal(await page.locator('#tool-brush').getAttribute('aria-pressed'), 'false', 'Layer move mode exits brush tool state');
+  assert.match(
+    await page.locator('#stroke-rule').textContent(),
+    /レイヤー移動モード/,
+    'Stroke rule describes the active layer-move mode',
+  );
+
+  assert.deepEqual(await pixel(555, 500), [59, 130, 246, 255], 'Blue stroke midpoint starts at its painted position');
+  await page.evaluate(() => {
+    for (const windowElement of document.querySelectorAll('.floating-window')) windowElement.style.visibility = 'hidden';
+  });
+  try {
+    await drawStroke({ x: 600, y: 400 }, { x: 660, y: 400 }, 12);
+  } finally {
+    await page.evaluate(() => {
+      for (const windowElement of document.querySelectorAll('.floating-window')) windowElement.style.visibility = '';
+    });
+  }
+  assert.match(
+    await page.locator('#history-label').textContent(),
+    /レイヤーを移動: レイヤー 1/,
+    'Layer drag is recorded as one UNDO history command',
+  );
+  assert.deepEqual(await pixel(555, 500), [255, 255, 255, 255], 'Dragging the layer shifts its paint away from the old midpoint');
+  near((await pixel(615, 500))[0], 59, 2, 'Dragged blue stroke red channel');
+  near((await pixel(615, 500))[1], 130, 2, 'Dragged blue stroke green channel');
+  near((await pixel(615, 500))[2], 246, 2, 'Dragged blue stroke blue channel');
+
+  // Arrow keys move the active layer by one pixel; Shift+arrow moves ten pixels.
+  await page.locator('#layer-move-mode-btn').focus();
+  for (let step = 0; step < 3; step += 1) {
+    await page.keyboard.press('Shift+ArrowRight');
+    await page.waitForTimeout(60);
+  }
+  assert.match(await page.locator('#history-label').textContent(), /レイヤーを移動/);
+  assert.deepEqual(await pixel(615, 500), [255, 255, 255, 255], 'Shift+ArrowRight moves the layer another 30 pixels');
+  near((await pixel(645, 500))[0], 59, 2, 'Arrow-moved blue stroke red channel');
+  near((await pixel(645, 500))[2], 246, 2, 'Arrow-moved blue stroke blue channel');
+
+  for (let step = 0; step < 3; step += 1) {
+    await page.locator('#undo-btn').click();
+    await page.waitForTimeout(80);
+  }
+  near((await pixel(615, 500))[2], 246, 2, 'Undo arrow steps restores the dragged stroke position');
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(80);
+  assert.deepEqual(await pixel(555, 500), [59, 130, 246, 255], 'Undo drag restores the original stroke midpoint');
+  assert.deepEqual(await pixel(615, 500), [255, 255, 255, 255], 'Restored stroke no longer covers the dragged midpoint');
+
+  await page.locator('#redo-btn').click();
+  await page.waitForTimeout(80);
+  near((await pixel(615, 500))[2], 246, 2, 'Redo drag restores the shifted position');
+  await page.locator('#undo-btn').click();
   await page.waitForTimeout(80);
 
+  await page.locator('#tool-brush').click();
+  await page.waitForTimeout(50);
+  assert.equal(
+    await page.locator('#layer-move-mode-btn').getAttribute('aria-pressed'),
+    'false',
+    'Selecting the brush exits layer move mode',
+  );
+
+  const backgroundVisibilityBtn = page.locator('.layer-row').nth(1).locator('[data-layer-action="visibility"]');
+  assert.equal(await backgroundVisibilityBtn.getAttribute('role'), 'switch', 'Visibility control is an accessible switch');
+  assert.equal(await backgroundVisibilityBtn.getAttribute('aria-checked'), 'true', 'Visible layer switch reports checked');
+  await backgroundVisibilityBtn.click();
+  await page.waitForTimeout(80);
+
+  assert.equal(await backgroundVisibilityBtn.getAttribute('aria-checked'), 'false', 'Hidden layer switch reports unchecked');
+  assert.match(await backgroundVisibilityBtn.getAttribute('aria-label'), /表示する/, 'Hidden layer switch label offers to show the layer');
   const blankPixel = await pixel(50, 50);
   assert.equal(blankPixel[3], 0, 'Hidden background leaves transparent pixels');
   assert.ok(await nonWhiteCount() > 0, 'Strokes on the visible top layer remain');
 
   await page.locator('#undo-btn').click();
   await page.waitForTimeout(80);
+  assert.equal(await backgroundVisibilityBtn.getAttribute('aria-checked'), 'true', 'Undo visibility restores the switch state');
   const restoredBackgroundPixel = await pixel(50, 50);
   assert.equal(restoredBackgroundPixel[3], 255, 'Undo visibility restores background');
   assert.equal(restoredBackgroundPixel[0], 255, 'Background is white again');
 
-  /* ---------- Layer opacity ---------- */
-  const topOpacitySlider = page.locator('.layer-row').first().locator('.layer-opacity');
-  await topOpacitySlider.focus();
-  await topOpacitySlider.evaluate((element) => {
-    element.value = '50';
-    element.dispatchEvent(new Event('input', { bubbles: true }));
-    element.dispatchEvent(new Event('change', { bubbles: true }));
-  });
-  await page.waitForTimeout(80);
+  /* ---------- Layer opacity (only editable in the settings sub-screen) ---------- */
+  await openLayerSettings('.layer-row.active');
+  assert.equal(
+    await page.locator('.layer-row').first().locator('.layer-opacity').count(),
+    0,
+    'Inline opacity slider is not editable in the normal layer row',
+  );
+  await setRange('#layer-settings-opacity', 50);
+  assert.equal(await page.locator('#layer-settings-opacity-output').textContent(), '50%');
+  assert.equal(await page.locator('#layer-settings-transparency').textContent(), '透明 50%');
+  await saveLayerSettings();
 
   assert.match(await page.locator('#history-label').textContent(), /不透明度を変更/);
   assert.equal(
@@ -771,13 +942,9 @@ try {
   );
 
   // At 0% opacity the layer disappears from the composite and thumbnail.
-  await topOpacitySlider.focus();
-  await topOpacitySlider.evaluate((element) => {
-    element.value = '0';
-    element.dispatchEvent(new Event('input', { bubbles: true }));
-    element.dispatchEvent(new Event('change', { bubbles: true }));
-  });
-  await page.waitForTimeout(80);
+  await openLayerSettings('.layer-row.active');
+  await setRange('#layer-settings-opacity', 0);
+  await saveLayerSettings();
   assert.equal(
     await page.locator('.layer-row').first().locator('.transparency-value').textContent(),
     '透明 100%',
@@ -796,14 +963,32 @@ try {
     '透明 50%',
   );
 
-  /* ---------- Rename layer ---------- */
-  const activeNameInput = page.locator('.layer-row').first().locator('.layer-name');
-  await activeNameInput.fill('スケッチ');
-  await activeNameInput.press('Enter');
-  await page.waitForTimeout(80);
+  /* ---------- Rename layer in the sub-screen ---------- */
+  assert.equal(
+    await page.locator('.layer-row').first().locator('.layer-name').evaluate((element) => element.readOnly),
+    true,
+    'Inline layer name is read-only',
+  );
+  await openLayerSettings('.layer-row.active');
+  await page.locator('#layer-settings-name').fill('スケッチ');
+  await saveLayerSettings();
 
   assert.equal(await page.locator('#active-layer-pill').textContent(), 'スケッチ');
+  assert.equal(await page.locator('.layer-row').first().locator('.layer-name').inputValue(), 'スケッチ');
   assert.match(await page.locator('#history-label').textContent(), /名前を変更/);
+
+  // Cancel discards the draft instead of applying settings immediately.
+  const historyBeforeCancel = await page.locator('#history-label').textContent();
+  await openLayerSettings('.layer-row.active');
+  await page.locator('#layer-settings-name').fill('破棄される名前');
+  await cancelLayerSettings();
+  assert.equal(await page.locator('#active-layer-pill').textContent(), 'スケッチ', 'Cancel keeps the saved layer name');
+  assert.equal(
+    await page.locator('.layer-row').first().locator('.layer-name').inputValue(),
+    'スケッチ',
+    'Cancel does not change the read-only row summary',
+  );
+  assert.equal(await page.locator('#history-label').textContent(), historyBeforeCancel, 'Cancel adds no history command');
 
   await page.locator('#undo-btn').click();
   await page.waitForTimeout(80);
@@ -987,6 +1172,7 @@ try {
   console.log('export 2', export2);
 
   /* ---------- Layer blend modes ---------- */
+  await clearOpfsWorkspace();
   await page.goto(BASE, { waitUntil: 'networkidle' });
   await page.waitForTimeout(120);
 
@@ -999,7 +1185,13 @@ try {
   await page.getByRole('button', { name: 'イエロー' }).click();
   await drawStroke({ x: 300, y: 500 }, { x: 900, y: 500 }, 18);
 
-  const blendSelect = page.locator('.layer-row.active .layer-blend');
+  assert.equal(
+    await page.locator('.layer-row.active .layer-blend').count(),
+    0,
+    'Inline blend select is not editable in the normal layer row',
+  );
+  await openLayerSettings('.layer-row.active');
+  const blendSelect = page.locator('#layer-settings-blend');
   assert.equal(await blendSelect.locator('option').count(), 3);
   assert.deepEqual(
     await blendSelect.locator('option').allTextContents(),
@@ -1009,7 +1201,8 @@ try {
   assert.deepEqual(await pixel(800, 500), [250, 204, 21, 255], 'Normal mode over white');
 
   await blendSelect.selectOption('multiply');
-  await page.waitForTimeout(120);
+  await saveLayerSettings();
+  await page.waitForTimeout(80);
   const multiplyPixel = await pixel(500, 500);
   near(multiplyPixel[0], 234);
   near(multiplyPixel[1], 55);
@@ -1021,8 +1214,10 @@ try {
     /合成モードを変更.*乗算/,
   );
 
+  await openLayerSettings('.layer-row.active');
   await blendSelect.selectOption('subtract');
-  await page.waitForTimeout(120);
+  await saveLayerSettings();
+  await page.waitForTimeout(80);
   const subtractPixel = await pixel(500, 500);
   near(subtractPixel[0], 0);
   near(subtractPixel[1], 0);
@@ -1043,15 +1238,24 @@ try {
   near(undoMultiplyPixel[0], 234);
   near(undoMultiplyPixel[1], 55);
   near(undoMultiplyPixel[2], 6);
-  assert.equal(await blendSelect.inputValue(), 'multiply', 'Undo blend mode');
+  assert.equal(
+    await page.locator('.layer-row.active .layer-blend-value').textContent(),
+    '乗算',
+    'Undo blend mode',
+  );
 
   await page.locator('#redo-btn').click();
   await page.waitForTimeout(100);
   const redoSubtractPixel = await pixel(500, 500);
   near(redoSubtractPixel[2], 47);
-  assert.equal(await blendSelect.inputValue(), 'subtract', 'Redo blend mode');
+  assert.equal(
+    await page.locator('.layer-row.active .layer-blend-value').textContent(),
+    '減算',
+    'Redo blend mode',
+  );
 
   /* ---------- Fixed stroke color per layer ---------- */
+  await clearOpfsWorkspace();
   await page.goto(BASE, { waitUntil: 'networkidle' });
   await page.waitForTimeout(120);
   await page.getByRole('button', { name: 'レッド' }).click();
@@ -1059,10 +1263,22 @@ try {
   await page.waitForTimeout(80);
 
   const activeRow = page.locator('.layer-row.active');
-  assert.equal(await activeRow.locator('.layer-lock-color').isChecked(), false);
-  await activeRow.locator('.layer-lock-color').check();
-  await page.waitForTimeout(100);
-  assert.equal(await activeRow.locator('.layer-lock-color').isChecked(), true);
+  assert.equal(
+    await activeRow.locator('.layer-lock-color').count(),
+    0,
+    'Inline color lock checkbox is not editable in the normal layer row',
+  );
+
+  await openLayerSettings('.layer-row.active');
+  assert.equal(await page.locator('#layer-settings-color-lock').isChecked(), false);
+  await page.locator('#layer-settings-color-lock').check();
+  await saveLayerSettings();
+  await page.waitForTimeout(80);
+  assert.match(
+    await activeRow.locator('.layer-fixed-summary').textContent(),
+    /固定色 #111827/,
+    'Fixed-color summary appears after saving',
+  );
   assert.match(await page.locator('#stroke-rule').textContent(), /固定色 #111827/);
   assert.match(
     await page.locator('#history-label').textContent(),
@@ -1071,17 +1287,27 @@ try {
 
   await page.locator('#undo-btn').click();
   await page.waitForTimeout(80);
-  assert.equal(await activeRow.locator('.layer-lock-color').isChecked(), false);
+  assert.equal(await activeRow.locator('.layer-fixed-summary').count(), 0, 'Undo removes fixed-color summary');
   assert.match(await page.locator('#stroke-rule').textContent(), /パレットの選択色 #EF4444/);
+  await openLayerSettings('.layer-row.active');
+  assert.equal(await page.locator('#layer-settings-color-lock').isChecked(), false, 'Undo clears color lock in dialog');
+  await cancelLayerSettings();
   await page.locator('#redo-btn').click();
   await page.waitForTimeout(80);
-  assert.equal(await activeRow.locator('.layer-lock-color').isChecked(), true);
+  assert.match(
+    await page.locator('.layer-row.active .layer-fixed-summary').textContent(),
+    /固定色 #111827/,
+    'Redo restores the fixed-color summary',
+  );
 
   await setBrush(24);
   await drawDot({ x: 500, y: 500 });
   assert.deepEqual(await pixel(500, 500), [17, 24, 39, 255], 'Fixed black stroke');
 
-  await setColorInput('.layer-row.active', '.layer-fixed-color', '#00ff00');
+  await openLayerSettings('.layer-row.active');
+  await setColorInput('#layer-settings-dialog', '#layer-settings-fixed-color', '#00ff00');
+  await saveLayerSettings();
+  await page.waitForTimeout(80);
   assert.match(await page.locator('#stroke-rule').textContent(), /固定色 #00FF00/);
   assert.match(await page.locator('#history-label').textContent(), /固定色を変更/);
 
@@ -1100,8 +1326,10 @@ try {
     'Locked layer ignores palette selection',
   );
 
-  await activeRow.locator('.layer-lock-color').uncheck();
-  await page.waitForTimeout(100);
+  await openLayerSettings('.layer-row.active');
+  await page.locator('#layer-settings-color-lock').uncheck();
+  await saveLayerSettings();
+  await page.waitForTimeout(80);
   assert.match(await page.locator('#stroke-rule').textContent(), /パレットの選択色 #3B82F6/);
   await drawDot({ x: 700, y: 400 });
   assert.deepEqual(
@@ -1110,7 +1338,235 @@ try {
     'Unlocked layer follows palette selection',
   );
 
+  /* ---------- Screen tone for two-color printing ---------- */
+  await clearOpfsWorkspace();
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(120);
+
+  assert.equal(
+    await page.locator('.tone-swatch').count(),
+    16,
+    'Sixteen built-in tone patterns are offered',
+  );
+  assert.equal(
+    await page.locator('#tone-custom-open').textContent(),
+    '＋ 自作トーンを追加',
+    'Custom tone settings button is visible',
+  );
+  assert.equal(await page.locator('#tone-current-label').textContent(), '網点 50%');
+  assert.equal(await page.locator('#tone-foreground-label').textContent(), '#111827');
+  assert.equal(await page.locator('#tone-background-label').textContent(), '#FFFFFF');
+  assert.equal(await page.locator('#stroke-rule').textContent(), '描画色: パレットの選択色 #111827');
+
+  await setToneField('#tone-foreground', '#ef4444');
+  await setToneField('#tone-background', '#facc15');
+  assert.equal(await page.locator('#tone-foreground-label').textContent(), '#EF4444');
+  assert.equal(await page.locator('#tone-background-label').textContent(), '#FACC15');
+
+  await page.getByRole('button', { name: '網点 スクリーントーン', exact: true }).click();
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator('.tone-swatch.selected').count(), 1);
+  assert.equal(
+    await page.locator('.tone-swatch.selected').getAttribute('aria-label'),
+    '網点 スクリーントーン',
+  );
+  assert.equal(await page.locator('.color-swatch.selected').count(), 0);
+  assert.match(
+    await page.locator('#stroke-rule').textContent(),
+    /スクリーントーン 網点 50%.*インク #EF4444.*ベース #FACC15/,
+  );
+  assert.equal(await page.locator('#current-color-label').textContent(), 'トーン 網点 50%');
+
+  await setBrush(32);
+  await drawStroke({ x: 300, y: 500 }, { x: 700, y: 500 });
+  const toneStrokeStats = await toneCountsInRect(350, 492, 300, 16);
+  assert.ok(toneStrokeStats.red > 0, 'Tone stroke paints foreground ink pixels');
+  assert.ok(toneStrokeStats.yellow > 0, 'Tone stroke paints base ink pixels');
+  assert.equal(toneStrokeStats.other, 0, 'Interior tone stroke uses exactly the two selected colors');
+
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(80);
+  assert.equal(await nonWhiteCount(), 0, 'Undo removes the tone stroke');
+  await page.locator('#redo-btn').click();
+  await page.waitForTimeout(80);
+  assert.ok(await nonWhiteCount() > 1000, 'Redo restores the tone stroke');
+
+  // At 100% density every masked pixel uses the foreground ink.
+  await setToneField('#tone-density', 100);
+  assert.equal(await page.locator('#tone-density-output').textContent(), '100%');
+  assert.equal(await page.locator('#tone-current-label').textContent(), '網点 100%');
+  await setBrush(24);
+  await drawStroke({ x: 300, y: 300 }, { x: 700, y: 300 });
+  const denseToneStats = await toneCountsInRect(350, 294, 300, 12);
+  assert.equal(denseToneStats.other, 0, '100% tone stroke contains only ink colors');
+  assert.equal(denseToneStats.yellow, 0, '100% dots cover every stroke pixel');
+  assert.equal(denseToneStats.red, denseToneStats.total, '100% tone foreground fills the stroke');
+
+  // A newly added built-in wave pattern also renders a repeating two-color mask.
+  await page.getByRole('button', { name: '波線 スクリーントーン', exact: true }).click();
+  await page.waitForTimeout(80);
+  await setToneField('#tone-density', 50);
+  assert.equal(
+    await page.locator('.tone-swatch.selected').getAttribute('aria-label'),
+    '波線 スクリーントーン',
+  );
+  assert.equal(await page.locator('#tone-current-label').textContent(), '波線 50%');
+  await setBrush(20);
+  await drawStroke({ x: 300, y: 850 }, { x: 700, y: 850 });
+  const waveToneStats = await toneCountsInRect(350, 841, 300, 18);
+  assert.equal(waveToneStats.other, 0, 'Wave tone uses only selected ink colors');
+  assert.ok(waveToneStats.red > 0, 'Wave tone paints foreground ink');
+  assert.ok(waveToneStats.yellow > 0, 'Wave tone paints base ink');
+
+  // Pattern choices update previews and apply a diagonal two-color mask.
+  await page.getByRole('button', { name: '斜線 スクリーントーン', exact: true }).click();
+  await page.waitForTimeout(80);
+  await setToneField('#tone-density', 50);
+  assert.equal(
+    await page.locator('.tone-swatch.selected').getAttribute('aria-label'),
+    '斜線 スクリーントーン',
+  );
+  assert.equal(await page.locator('#tone-current-label').textContent(), '斜線 50%');
+  await drawStroke({ x: 300, y: 700 }, { x: 700, y: 700 });
+  const diagonalToneStats = await toneCountsInRect(350, 694, 300, 12);
+  assert.equal(diagonalToneStats.other, 0, 'Diagonal tone uses only selected ink colors');
+  assert.ok(diagonalToneStats.red > 0, 'Diagonal tone paints foreground ink');
+  assert.ok(diagonalToneStats.yellow > 0, 'Diagonal tone paints base ink');
+
+  // Fixed layer color still overrides the selected tone; unlocking restores it.
+  await page.locator('#add-layer-btn').click();
+  await page.waitForTimeout(80);
+  await openLayerSettings('.layer-row.active');
+  await page.locator('#layer-settings-color-lock').check();
+  await saveLayerSettings();
+  await page.waitForTimeout(80);
+  assert.match(await page.locator('#stroke-rule').textContent(), /固定色 #111827/);
+  await drawDot({ x: 800, y: 800 });
+  assert.deepEqual(await pixel(800, 800), [17, 24, 39, 255], 'Locked layer uses solid fixed color');
+
+  await openLayerSettings('.layer-row.active');
+  await page.locator('#layer-settings-color-lock').uncheck();
+  await saveLayerSettings();
+  await page.waitForTimeout(80);
+  await setBrush(32);
+  await drawDot({ x: 850, y: 800 });
+  assert.deepEqual(await pixel(850, 800), [239, 68, 68, 255], 'Unlocked layer follows the selected tone');
+
+  // Custom dot-grid settings: define dot size, spacing, and a gradient.
+  await page.locator('#tone-custom-open').click();
+  await page.waitForTimeout(80);
+  assert.equal(
+    await page.locator('#tone-custom-dialog').evaluate((element) => element.open),
+    true,
+    'Custom tone settings dialog opens',
+  );
+  assert.equal(await page.locator('#tone-custom-name').inputValue(), '自作1');
+  assert.equal(await page.locator('#tone-custom-dot-size').inputValue(), '4');
+  assert.equal(await page.locator('#tone-custom-spacing').inputValue(), '8');
+  assert.equal(await page.locator('#tone-custom-gradient-start').inputValue(), '100');
+  assert.equal(await page.locator('#tone-custom-gradient-end').inputValue(), '20');
+  assert.equal(await page.locator('#tone-custom-gradient-angle').inputValue(), '0');
+
+  await setToneField('#tone-custom-name', '自作ドット');
+  await setToneField('#tone-custom-dot-size', '6');
+  await setToneField('#tone-custom-spacing', '10');
+  await setToneField('#tone-custom-gradient-start', '100');
+  await setToneField('#tone-custom-gradient-end', '0');
+  await setToneField('#tone-custom-gradient-angle', '0');
+  assert.equal(await page.locator('#tone-custom-dot-size-output').textContent(), '6px');
+  assert.equal(await page.locator('#tone-custom-spacing-output').textContent(), '10px');
+  assert.equal(await page.locator('#tone-custom-gradient-start-output').textContent(), '100%');
+  assert.equal(await page.locator('#tone-custom-gradient-end-output').textContent(), '0%');
+  assert.equal(await page.locator('#tone-custom-gradient-angle-output').textContent(), '0°');
+
+  await page.locator('#tone-custom-add').click();
+  await page.waitForTimeout(100);
+  assert.equal(
+    await page.locator('#tone-custom-dialog').evaluate((element) => element.open),
+    false,
+    'Custom tone dialog closes after adding',
+  );
+  assert.equal(
+    await page.locator('.tone-swatch-custom').count(),
+    1,
+    'Custom dot-grid tone is added to the palette',
+  );
+  assert.equal(
+    await page.locator('.tone-swatch.selected').getAttribute('aria-label'),
+    '自作ドット 自作スクリーントーン',
+  );
+  assert.equal(
+    await page.locator('#tone-current-label').textContent(),
+    '自作ドット 6px/10px G100→0 0°',
+  );
+  assert.match(
+    await page.locator('#stroke-rule').textContent(),
+    /スクリーントーン 自作ドット \(ドット 6px \/ 間隔 10px \/ グラデーション 100%→0%・0°\)/,
+  );
+  assert.match(
+    await page.locator('#stroke-rule').textContent(),
+    /インク #EF4444.*ベース #FACC15/,
+  );
+  assert.equal(
+    await page.locator('#tone-density').evaluate((element) => element.disabled),
+    true,
+    'Built-in density slider is disabled for custom dot grids',
+  );
+  assert.equal(await page.locator('#tone-density-output').textContent(), '—');
+  assert.equal(
+    await page.locator('#tone-density-label').textContent(),
+    '密度（プリセット用）',
+  );
+
+  // The custom dot grid fades from 100% coverage on the left to 0% on the right.
+  await setBrush(20);
+  await drawStroke({ x: 150, y: 905 }, { x: 250, y: 905 });
+  await drawStroke({ x: 800, y: 905 }, { x: 900, y: 905 });
+  const customLeftStats = await toneCountsInRect(150, 895, 100, 20);
+  const customRightStats = await toneCountsInRect(800, 895, 100, 20);
+  assert.equal(customLeftStats.other, 0, 'Custom tone left stroke uses only ink colors');
+  assert.equal(customRightStats.other, 0, 'Custom tone right stroke uses only ink colors');
+  assert.ok(customLeftStats.red > 0, 'Custom tone paints large foreground dots on the high-coverage side');
+  assert.ok(customLeftStats.yellow > 0, 'Custom tone paints base ink on the high-coverage side');
+  assert.ok(customRightStats.red > 0, 'Custom tone keeps small center dots near the low-coverage side');
+  assert.ok(customRightStats.yellow > 0, 'Custom tone paints more base ink near the low-coverage side');
+  assert.ok(
+    customLeftStats.red > customRightStats.red,
+    'Custom tone gradient reduces foreground dot coverage toward the end',
+  );
+  assert.ok(
+    customRightStats.yellow > customLeftStats.yellow,
+    'Custom tone gradient increases base-ink coverage toward the end',
+  );
+
+  /* ---------- Tone strokes obey lasso clipping ---------- */
+  await clearOpfsWorkspace();
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(120);
+
+  await setToneField('#tone-foreground', '#ef4444');
+  await setToneField('#tone-background', '#facc15');
+  await page.getByRole('button', { name: '斜線 スクリーントーン', exact: true }).click();
+  await page.waitForTimeout(80);
+
+  await page.locator('#tool-lasso').click();
+  await lasso([
+    { x: 300, y: 300 },
+    { x: 300, y: 700 },
+    { x: 700, y: 700 },
+    { x: 700, y: 300 },
+  ]);
+  await setBrush(12);
+  await drawStroke({ x: 150, y: 500 }, { x: 850, y: 500 }, 28);
+  const lassoTonePixel = await pixel(500, 500);
+  assert.ok(
+    lassoTonePixel[0] > 200 && lassoTonePixel[1] < 120 && lassoTonePixel[2] < 120,
+    'Tone stroke paints foreground inside lasso (selection overlay tints it)',
+  );
+  assert.deepEqual(await pixel(150, 500), [255, 255, 255, 255], 'Tone stroke clipped outside lasso');
+
   /* ---------- Lasso selection clips strokes ---------- */
+  await clearOpfsWorkspace();
   await page.goto(BASE, { waitUntil: 'networkidle' });
   await page.waitForTimeout(120);
 
@@ -1200,6 +1656,7 @@ try {
   );
 
   /* ---------- Color-range selection ---------- */
+  await clearOpfsWorkspace();
   await page.goto(BASE, { waitUntil: 'networkidle' });
   await page.waitForTimeout(120);
 
@@ -1292,6 +1749,7 @@ try {
   await page.waitForTimeout(100);
 
   /* ---------- Selection-scoped image rotation (lasso) ---------- */
+  await clearOpfsWorkspace();
   await page.goto(BASE, { waitUntil: 'networkidle' });
   await page.waitForTimeout(120);
 
@@ -1373,6 +1831,7 @@ try {
   );
 
   /* ---------- Selection rotation clips pixels to the selection ---------- */
+  await clearOpfsWorkspace();
   await page.goto(BASE, { waitUntil: 'networkidle' });
   await page.waitForTimeout(120);
 
@@ -1409,6 +1868,7 @@ try {
   );
 
   /* ---------- Selection rotation REDO ---------- */
+  await clearOpfsWorkspace();
   await page.goto(BASE, { waitUntil: 'networkidle' });
   await page.waitForTimeout(120);
 
@@ -1453,6 +1913,7 @@ try {
   );
 
   /* ---------- Selection-scoped image rotation (color range) ---------- */
+  await clearOpfsWorkspace();
   await page.goto(BASE, { waitUntil: 'networkidle' });
   await page.waitForTimeout(120);
 
@@ -1491,6 +1952,7 @@ try {
   );
 
   /* ---------- Temporary editing-area rotation ---------- */
+  await clearOpfsWorkspace();
   await page.goto(BASE, { waitUntil: 'networkidle' });
   await page.waitForTimeout(120);
 
@@ -1686,11 +2148,12 @@ try {
     await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 40)));
 
     const canvas = shadow.getElementById('canvas');
-    const layerRows = [...shadow.querySelectorAll('.layer-row')].map((row) => ({
+    const profileLayers = [...studio.getProfile().layers].reverse();
+    const layerRows = [...shadow.querySelectorAll('.layer-row')].map((row, index) => ({
       name: row.querySelector('.layer-name').value,
-      blend: row.querySelector('.layer-blend').value,
-      locked: row.querySelector('.layer-lock-color').checked,
-      fixed: row.querySelector('.layer-fixed-color').value,
+      blend: profileLayers[index].blendMode,
+      locked: profileLayers[index].strokeColorLocked,
+      fixed: profileLayers[index].fixedColor,
       active: row.classList.contains('active'),
     }));
 
@@ -1735,21 +2198,25 @@ try {
   assert.match(embedInfo.strokeRule, /固定色 #EF4444/, 'Profile locks the active layer color');
   assert.equal(embedInfo.brushInput, '20');
   assert.equal(embedInfo.swatches, 3, 'Profile palette is mounted');
-  assert.equal(embedInfo.floatingWindowCount, 3, 'Each input panel is a floating window');
+  assert.equal(embedInfo.floatingWindowCount, 4, 'Palette, tools, layers, and minimap are floating windows');
   assert.equal(embedInfo.floatingLayerPointerEvents, 'none', 'Floating layer passes canvas pointer events through');
-  assert.equal(embedInfo.floatingLayout[0].id, 'window-palette');
-  assert.equal(embedInfo.floatingLayout[0].left, 16, 'Palette window starts inset from the left boundary');
-  assert.equal(embedInfo.floatingLayout[0].top, 16, 'Palette window starts inset from the top boundary');
-  assert.equal(embedInfo.floatingLayout[0].width, 360, 'Palette window default width');
-  assert.equal(embedInfo.floatingLayout[1].id, 'window-tools');
-  assert.equal(embedInfo.floatingLayout[1].left, 392, 'Narrow container puts tools beside palette');
-  assert.equal(embedInfo.floatingLayout[1].width, 364, 'Narrow container caps each top-row window at half width');
-  assert.equal(embedInfo.floatingLayout[1].top, 16, 'Tool window shares the top row');
-  assert.equal(embedInfo.floatingLayout[2].id, 'window-layers');
-  assert.equal(embedInfo.floatingLayout[2].left, 16, 'Layers window starts below the palette');
-  assert.equal(embedInfo.floatingLayout[2].top, 398, 'Layers window starts below the palette');
+  const embedPalette = embedInfo.floatingLayout.find((windowElement) => windowElement.id === 'window-palette');
+  const embedTools = embedInfo.floatingLayout.find((windowElement) => windowElement.id === 'window-tools');
+  const embedLayers = embedInfo.floatingLayout.find((windowElement) => windowElement.id === 'window-layers');
+  const embedMinimap = embedInfo.floatingLayout.find((windowElement) => windowElement.id === 'window-minimap');
+  assert.equal(embedPalette.left, 16, 'Palette window starts inset from the left boundary');
+  assert.equal(embedPalette.top, 16, 'Palette window starts inset from the top boundary');
+  assert.equal(embedPalette.width, 360, 'Palette window default width');
+  assert.equal(embedTools.left, 392, 'Narrow container puts tools beside palette');
+  assert.equal(embedTools.width, 364, 'Narrow container caps each top-row window at half width');
+  assert.equal(embedTools.top, 16, 'Tool window shares the top row');
+  assert.equal(embedLayers.left, 16, 'Layers window starts below the palette');
+  assert.equal(embedLayers.top, 398, 'Layers window starts below the palette');
+  assert.equal(embedMinimap.left, 536, 'Minimap sits below the tools window beside layers');
+  assert.equal(embedMinimap.top, 398, 'Minimap shares the lower row with layers');
+  assert.equal(embedMinimap.width, 220, 'Minimap window default width');
   assert.ok(
-    embedInfo.floatingLayout[2].top > embedInfo.floatingLayout[0].top,
+    embedLayers.top > embedPalette.top,
     'Container width drives floating-window responsive layout',
   );
 
@@ -1988,6 +2455,103 @@ try {
         imageSize: { width: 100, height: 100 },
         profile: { layers: [{ name: '文字', kind: 'text', text: { style: { fontSize: 0 } } }] },
       }),
+      badTonePattern: probe({
+        container: 'body',
+        imageSize: { width: 100, height: 100 },
+        profile: { layers: [{ name: '背景' }], tone: { pattern: 'screen' } },
+      }),
+      badToneDensity: probe({
+        container: 'body',
+        imageSize: { width: 100, height: 100 },
+        profile: { layers: [{ name: '背景' }], tone: { density: 0 } },
+      }),
+      badToneColor: probe({
+        container: 'body',
+        imageSize: { width: 100, height: 100 },
+        profile: { layers: [{ name: '背景' }], tone: { foreground: 'red' } },
+      }),
+      badToneSelected: probe({
+        container: 'body',
+        imageSize: { width: 100, height: 100 },
+        profile: { layers: [{ name: '背景' }], toneSelected: 'yes' },
+      }),
+      badCustomToneSize: probe({
+        container: 'body',
+        imageSize: { width: 100, height: 100 },
+        profile: {
+          layers: [{ name: '背景' }],
+          tone: { pattern: 'custom', custom: { dotSize: 0 } },
+        },
+      }),
+      badCustomToneSpacing: probe({
+        container: 'body',
+        imageSize: { width: 100, height: 100 },
+        profile: {
+          layers: [{ name: '背景' }],
+          tone: { pattern: 'custom', custom: { spacing: 1 } },
+        },
+      }),
+      badCustomToneName: probe({
+        container: 'body',
+        imageSize: { width: 100, height: 100 },
+        profile: {
+          layers: [{ name: '背景' }],
+          customTones: [{ name: '', dotSize: 4, spacing: 8 }],
+        },
+      }),
+      badCustomTonesArray: probe({
+        container: 'body',
+        imageSize: { width: 100, height: 100 },
+        profile: { layers: [{ name: '背景' }], customTones: 'not-an-array' },
+      }),
+      badEditLocked: probe({
+        container: 'body',
+        imageSize: { width: 100, height: 100 },
+        profile: { layers: [{ name: '描画', editLocked: 'yes' }] },
+      }),
+      badBrushPresetCount: probe({
+        container: 'body',
+        imageSize: { width: 100, height: 100 },
+        profile: { layers: [{ name: '背景' }], brushPresets: [{ name: '細', size: 8, color: '#111827' }] },
+      }),
+      badBrushPresetColor: probe({
+        container: 'body',
+        imageSize: { width: 100, height: 100 },
+        profile: {
+          layers: [{ name: '背景' }],
+          brushPresets: [
+            { name: 'a', size: 2, color: 'red' },
+            { name: 'b', size: 8, color: '#111827' },
+            { name: 'c', size: 16, color: '#ef4444' },
+            { name: 'd', size: 32, color: '#3b82f6' },
+            { name: 'e', size: 64, color: '#111827' },
+          ],
+        },
+      }),
+      badBrushPresetSize: probe({
+        container: 'body',
+        imageSize: { width: 100, height: 100 },
+        profile: {
+          layers: [{ name: '背景' }],
+          brushPresets: [
+            { name: 'a', size: 0, color: '#111827' },
+            { name: 'b', size: 8, color: '#111827' },
+            { name: 'c', size: 16, color: '#ef4444' },
+            { name: 'd', size: 32, color: '#3b82f6' },
+            { name: 'e', size: 64, color: '#111827' },
+          ],
+        },
+      }),
+      badEraserPresetCount: probe({
+        container: 'body',
+        imageSize: { width: 100, height: 100 },
+        profile: { layers: [{ name: '背景' }], eraserPresets: [] },
+      }),
+      badZoom: probe({
+        container: 'body',
+        imageSize: { width: 100, height: 100 },
+        profile: { layers: [{ name: '背景' }], zoom: 49 },
+      }),
       duplicateContainer: probe({
         container: '#embed-host',
         imageSize: { width: 100, height: 100 },
@@ -2002,6 +2566,20 @@ try {
   assert.match(embedValidationErrors.badTextKind, /TypeError/);
   assert.match(embedValidationErrors.badTextPosition, /RangeError/);
   assert.match(embedValidationErrors.badTextStyle, /RangeError/);
+  assert.match(embedValidationErrors.badTonePattern, /TypeError/);
+  assert.match(embedValidationErrors.badToneDensity, /RangeError/);
+  assert.match(embedValidationErrors.badToneColor, /TypeError/);
+  assert.match(embedValidationErrors.badToneSelected, /TypeError/);
+  assert.match(embedValidationErrors.badCustomToneSize, /RangeError/);
+  assert.match(embedValidationErrors.badCustomToneSpacing, /RangeError/);
+  assert.match(embedValidationErrors.badCustomToneName, /RangeError/);
+  assert.match(embedValidationErrors.badCustomTonesArray, /TypeError/);
+  assert.match(embedValidationErrors.badEditLocked, /TypeError/);
+  assert.match(embedValidationErrors.badBrushPresetCount, /RangeError/);
+  assert.match(embedValidationErrors.badBrushPresetColor, /TypeError/);
+  assert.match(embedValidationErrors.badBrushPresetSize, /RangeError/);
+  assert.match(embedValidationErrors.badEraserPresetCount, /RangeError/);
+  assert.match(embedValidationErrors.badZoom, /RangeError/);
   assert.match(embedValidationErrors.duplicateContainer, /already has an active/);
 
   // A second widget in another container stays independent; profile and size
@@ -2083,6 +2661,302 @@ try {
   assert.equal(embedCleanup.host2Children, 0, 'Destroy clears the second widget');
   assert.equal(embedCleanup.host1Width, '', 'Destroy restores the container style');
   assert.equal(embedCleanup.host2Width, '', 'Destroy restores the second container style');
+
+  /* ---------- Embedded screen-tone profile ---------- */
+  const toneProfileSetup = await page.evaluate(async () => {
+    const { createCanvasStudio } = await import('./js/widget-api.js');
+    const host = document.createElement('div');
+    host.id = 'embed-tone-host';
+    host.style.position = 'fixed';
+    host.style.left = '280px';
+    host.style.top = '48px';
+    host.style.zIndex = '20';
+    document.body.appendChild(host);
+
+    const studio = createCanvasStudio({
+      container: host,
+      imageSize: { width: 480, height: 360 },
+      widgetSize: { width: 800, height: 680 },
+      profile: {
+        layers: [{ name: '背景', blendMode: 'normal', fill: '#ffffff' }],
+        activeLayer: 0,
+        palette: ['#111827', '#ef4444', '#facc15'],
+        color: '#111827',
+        tone: {
+          pattern: 'dots',
+          density: 50,
+          foreground: '#ef4444',
+          background: '#facc15',
+        },
+        toneSelected: true,
+        brushSize: 24,
+        colorBoundary: 24,
+        tool: 'brush',
+      },
+    });
+    window.__embedToneStudio = studio;
+
+    const shadow = host.shadowRoot;
+    const links = [...shadow.querySelectorAll('link[rel="stylesheet"]')];
+    await Promise.all(links.map((link) => {
+      if (link.sheet) return Promise.resolve();
+      return new Promise((resolve) => {
+        link.addEventListener('load', resolve, { once: true });
+        link.addEventListener('error', resolve, { once: true });
+        setTimeout(resolve, 1000);
+      });
+    }));
+    await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 40)));
+
+    const profile = studio.getProfile();
+    return {
+      tone: profile.tone,
+      toneSelected: profile.toneSelected,
+      strokeRule: shadow.getElementById('stroke-rule').textContent,
+      toneCurrentLabel: shadow.getElementById('tone-current-label').textContent,
+      selectedToneLabels: [...shadow.querySelectorAll('.tone-swatch.selected')]
+        .map((button) => button.getAttribute('aria-label')),
+      toneDensityValue: shadow.getElementById('tone-density').value,
+      toneDensityOutput: shadow.getElementById('tone-density-output').textContent,
+      toneForegroundValue: shadow.getElementById('tone-foreground').value,
+      toneBackgroundValue: shadow.getElementById('tone-background').value,
+      customTones: profile.customTones,
+      canvasWidth: shadow.getElementById('canvas').width,
+      canvasHeight: shadow.getElementById('canvas').height,
+    };
+  });
+
+  assert.deepEqual(
+    toneProfileSetup.tone,
+    {
+      pattern: 'dots',
+      density: 50,
+      foreground: '#ef4444',
+      background: '#facc15',
+      custom: null,
+    },
+    'Profile tone style is normalized and mounted',
+  );
+  assert.deepEqual(toneProfileSetup.customTones, [], 'Built-in profile has no custom tones');
+  assert.equal(toneProfileSetup.toneSelected, true, 'Profile selects the screen tone');
+  assert.equal(toneProfileSetup.toneCurrentLabel, '網点 50%');
+  assert.equal(toneProfileSetup.toneDensityValue, '50');
+  assert.equal(toneProfileSetup.toneDensityOutput, '50%');
+  assert.equal(toneProfileSetup.toneForegroundValue, '#ef4444');
+  assert.equal(toneProfileSetup.toneBackgroundValue, '#facc15');
+  assert.deepEqual(toneProfileSetup.selectedToneLabels, ['網点 スクリーントーン']);
+  assert.match(
+    toneProfileSetup.strokeRule,
+    /スクリーントーン 網点 50% \(インク #EF4444 \/ ベース #FACC15\)/,
+  );
+  assert.equal(toneProfileSetup.canvasWidth, 480);
+  assert.equal(toneProfileSetup.canvasHeight, 360);
+
+  await drawEmbedStroke(
+    { x: 260, y: 300 },
+    { x: 400, y: 300 },
+    20,
+    '#embed-tone-host #canvas',
+  );
+  const toneProfilePixels = await page.evaluate(() => {
+    const studio = window.__embedToneStudio;
+    const rgba = studio.exportRGBA();
+    const width = 480;
+    const sample = (x, y) => Array.from(rgba.slice((y * width + x) * 4, (y * width + x) * 4 + 4));
+    return {
+      foreground: sample(302, 300),
+      background: sample(300, 300),
+    };
+  });
+  assert.deepEqual(
+    toneProfilePixels.foreground,
+    [239, 68, 68, 255],
+    'Embedded profile tone stroke paints foreground dots',
+  );
+  assert.deepEqual(
+    toneProfilePixels.background,
+    [250, 204, 21, 255],
+    'Embedded profile tone stroke paints base pixels',
+  );
+
+  const toneProfileCleanup = await page.evaluate(() => {
+    window.__embedToneStudio.destroy();
+    const host = document.getElementById('embed-tone-host');
+    const children = host.shadowRoot.children.length;
+    const width = host.style.width;
+    host.remove();
+    return { children, width };
+  });
+  assert.equal(toneProfileCleanup.children, 0, 'Destroy clears the tone-profile widget');
+  assert.equal(toneProfileCleanup.width, '', 'Destroy restores the tone-profile host style');
+
+  /* ---------- Embedded custom tone profile + gradient rendering ---------- */
+  const customToneSetup = await page.evaluate(async () => {
+    const { createCanvasStudio } = await import('./js/widget-api.js');
+    const host = document.createElement('div');
+    host.id = 'embed-custom-tone-host';
+    host.style.position = 'fixed';
+    host.style.left = '280px';
+    host.style.top = '48px';
+    host.style.zIndex = '20';
+    document.body.appendChild(host);
+
+    const custom = {
+      name: '自作ドット',
+      dotSize: 6,
+      spacing: 10,
+      gradientStart: 100,
+      gradientEnd: 0,
+      gradientAngle: 0,
+    };
+    const studio = createCanvasStudio({
+      container: host,
+      imageSize: { width: 480, height: 360 },
+      widgetSize: { width: 800, height: 680 },
+      profile: {
+        layers: [{ name: '背景', blendMode: 'normal', fill: '#ffffff' }],
+        activeLayer: 0,
+        palette: ['#111827', '#ef4444', '#facc15'],
+        color: '#111827',
+        tone: {
+          pattern: 'custom',
+          density: 50,
+          foreground: '#ef4444',
+          background: '#facc15',
+          custom,
+        },
+        customTones: [custom],
+        toneSelected: true,
+        brushSize: 20,
+        colorBoundary: 24,
+        tool: 'brush',
+      },
+    });
+    window.__embedCustomToneStudio = studio;
+
+    const shadow = host.shadowRoot;
+    const links = [...shadow.querySelectorAll('link[rel="stylesheet"]')];
+    await Promise.all(links.map((link) => {
+      if (link.sheet) return Promise.resolve();
+      return new Promise((resolve) => {
+        link.addEventListener('load', resolve, { once: true });
+        link.addEventListener('error', resolve, { once: true });
+        setTimeout(resolve, 1000);
+      });
+    }));
+    await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 40)));
+
+    const profile = studio.getProfile();
+    return {
+      tone: profile.tone,
+      customTones: profile.customTones,
+      toneSelected: profile.toneSelected,
+      strokeRule: shadow.getElementById('stroke-rule').textContent,
+      toneCurrentLabel: shadow.getElementById('tone-current-label').textContent,
+      selectedToneLabels: [...shadow.querySelectorAll('.tone-swatch.selected')]
+        .map((button) => button.getAttribute('aria-label')),
+      customSwatchCount: shadow.querySelectorAll('.tone-swatch-custom').length,
+      toneDensityDisabled: shadow.getElementById('tone-density').disabled,
+      toneDensityOutput: shadow.getElementById('tone-density-output').textContent,
+      canvasWidth: shadow.getElementById('canvas').width,
+      canvasHeight: shadow.getElementById('canvas').height,
+    };
+  });
+
+  assert.deepEqual(
+    customToneSetup.tone,
+    {
+      pattern: 'custom',
+      density: 50,
+      foreground: '#ef4444',
+      background: '#facc15',
+      custom: {
+        name: '自作ドット',
+        dotSize: 6,
+        spacing: 10,
+        gradientStart: 100,
+        gradientEnd: 0,
+        gradientAngle: 0,
+      },
+    },
+    'Profile custom tone fields are normalized',
+  );
+  assert.deepEqual(customToneSetup.customTones, [customToneSetup.tone.custom], 'Profile custom tone list is mounted');
+  assert.equal(customToneSetup.toneSelected, true, 'Profile selects the custom screen tone');
+  assert.equal(customToneSetup.customSwatchCount, 1, 'Profile custom tone appears as one palette swatch');
+  assert.deepEqual(customToneSetup.selectedToneLabels, ['自作ドット 自作スクリーントーン']);
+  assert.equal(customToneSetup.toneDensityDisabled, true, 'Custom profile tone disables preset density');
+  assert.equal(customToneSetup.toneDensityOutput, '—');
+  assert.match(
+    customToneSetup.strokeRule,
+    /スクリーントーン 自作ドット \(ドット 6px \/ 間隔 10px \/ グラデーション 100%→0%・0°\)/,
+  );
+  assert.equal(customToneSetup.canvasWidth, 480);
+  assert.equal(customToneSetup.canvasHeight, 360);
+
+  await drawEmbedStroke(
+    { x: 260, y: 305 },
+    { x: 360, y: 305 },
+    20,
+    '#embed-custom-tone-host #canvas',
+  );
+  await drawEmbedStroke(
+    { x: 379, y: 305 },
+    { x: 479, y: 305 },
+    20,
+    '#embed-custom-tone-host #canvas',
+  );
+  const customTonePixels = await page.evaluate(() => {
+    const rgba = window.__embedCustomToneStudio.exportRGBA();
+    const width = 480;
+    const count = (x, y, w, h) => {
+      const stats = { red: 0, yellow: 0, other: 0, total: 0 };
+      for (let py = y; py < y + h; py += 1) {
+        for (let px = x; px < x + w; px += 1) {
+          const offset = (py * width + px) * 4;
+          const pixel = Array.from(rgba.slice(offset, offset + 4));
+          stats.total += 1;
+          if (pixel[0] === 239 && pixel[1] === 68 && pixel[2] === 68 && pixel[3] === 255) {
+            stats.red += 1;
+          } else if (pixel[0] === 250 && pixel[1] === 204 && pixel[2] === 21 && pixel[3] === 255) {
+            stats.yellow += 1;
+          } else {
+            stats.other += 1;
+          }
+        }
+      }
+      return stats;
+    };
+    return {
+      left: count(260, 295, 100, 20),
+      right: count(379, 295, 100, 20),
+    };
+  });
+  assert.equal(customTonePixels.left.other, 0, 'Custom profile tone left stroke uses only ink colors');
+  assert.equal(customTonePixels.right.other, 0, 'Custom profile tone right stroke uses only ink colors');
+  assert.ok(customTonePixels.left.red > 0, 'Custom profile tone paints large foreground dots on the high-coverage side');
+  assert.ok(customTonePixels.left.yellow > 0, 'Custom profile tone paints base ink on the high-coverage side');
+  assert.ok(customTonePixels.right.red > 0, 'Custom profile tone keeps small center dots near the low-coverage side');
+  assert.ok(customTonePixels.right.yellow > 0, 'Custom profile tone paints base ink near the low-coverage side');
+  assert.ok(
+    customTonePixels.left.red > customTonePixels.right.red,
+    'Custom profile tone gradient reduces foreground dot coverage toward the end',
+  );
+  assert.ok(
+    customTonePixels.right.yellow > customTonePixels.left.yellow,
+    'Custom profile tone gradient increases base-ink coverage toward the end',
+  );
+
+  const customToneCleanup = await page.evaluate(() => {
+    window.__embedCustomToneStudio.destroy();
+    const host = document.getElementById('embed-custom-tone-host');
+    const children = host.shadowRoot.children.length;
+    const width = host.style.width;
+    host.remove();
+    return { children, width };
+  });
+  assert.equal(customToneCleanup.children, 0, 'Destroy clears the custom-tone-profile widget');
+  assert.equal(customToneCleanup.width, '', 'Destroy restores the custom-tone-profile host style');
 
   /* ---------- Embedded SVG text profile + export ---------- */
   const embedText = await page.evaluate(async () => {
@@ -2378,8 +3252,8 @@ try {
     })),
   }));
 
-  assert.equal(initialFloating.count, 3, 'Palette, tools, and layers are floating windows');
-  assert.equal(initialFloating.resizeHandles, 3, 'Every floating window has a resize handle');
+  assert.equal(initialFloating.count, 4, 'Palette, tools, layers, and minimap are floating windows');
+  assert.equal(initialFloating.resizeHandles, 4, 'Every floating window has a resize handle');
   assert.equal(initialFloating.layerPointerEvents, 'none', 'The floating layer passes canvas events through');
   assert.equal(initialFloating.layerWidth, 1400, 'Floating windows are bounded by the canvas stage');
   const initialPalette = initialFloating.windows.find((windowElement) => windowElement.id === 'window-palette');
@@ -2387,11 +3261,16 @@ try {
   assert.equal(initialPalette.left, 16, 'Palette starts away from the outer left boundary');
   assert.equal(initialPalette.top, 16);
   assert.equal(initialPalette.width, 360);
-  assert.equal(initialPalette.height, 334);
+  assert.equal(initialPalette.height, 670, 'Standalone palette height includes all tone controls without clipping');
   assert.equal(initialTools.left, 1004, 'Tools start inset from the outer right boundary');
   assert.equal(initialTools.top, 16);
   assert.equal(initialTools.width, 380);
   assert.equal(initialTools.height, 370);
+  const initialMinimap = initialFloating.windows.find((windowElement) => windowElement.id === 'window-minimap');
+  assert.equal(initialMinimap.left, 580, 'Minimap is centered in the gap between palette and tools');
+  assert.equal(initialMinimap.top, 16);
+  assert.equal(initialMinimap.width, 220);
+  assert.equal(initialMinimap.height, 230);
 
   // Moving a left edge to within the inclusive 10px threshold attaches it to
   // the outer left boundary of the floating layer.
@@ -2411,9 +3290,9 @@ try {
   await dragWindowPart('window-palette', '.window-resize-handle', 60, 40);
   const expandedPalette = await floatingGeometry('window-palette');
   assert.equal(expandedPalette.width, 420, 'Palette grows horizontally via the resize handle');
-  assert.equal(expandedPalette.height, 374, 'Palette grows vertically via the resize handle');
+  assert.equal(expandedPalette.height, 710, 'Palette grows vertically via the resize handle');
 
-  await dragWindowPart('window-palette', '.window-resize-handle', -300, -300);
+  await dragWindowPart('window-palette', '.window-resize-handle', -800, -800);
   const minimumPalette = await floatingGeometry('window-palette');
   assert.equal(minimumPalette.width, 220, 'Palette width clamps at the minimum');
   assert.equal(minimumPalette.height, 150, 'Palette height clamps at the minimum');
@@ -2435,6 +3314,7 @@ try {
   assert.equal(resizedTools.height, 395, 'Tools resize handle changes height');
 
   /* ---------- SVG-equivalent text layers + movement ---------- */
+  await clearOpfsWorkspace();
   await page.goto(BASE, { waitUntil: 'networkidle' });
   await page.waitForTimeout(120);
 
@@ -2472,6 +3352,7 @@ try {
   assert.equal(await page.locator('.layer-row').count(), 2);
   assert.equal(await page.locator('#active-layer-pill').textContent(), 'テキスト 1');
 
+  await openLayerSettings('.layer-row.active');
   await setControlValue(page.locator('#text-content'), 'HELLO\nWORLD');
   await setControlValue(page.locator('#text-font-size'), '96');
   await setControlValue(page.locator('#text-fill'), '#ef4444');
@@ -2486,10 +3367,53 @@ try {
   await setControlValue(page.locator('#text-anchor'), 'left');
   await setControlValue(page.locator('#text-x'), '200');
   await setControlValue(page.locator('#text-y'), '300');
+  assert.equal(
+    await page.locator('#layer-settings-dialog').evaluate((element) => element.open),
+    true,
+    'Text settings are edited in the layer settings dialog',
+  );
+  await saveLayerSettings();
+  await page.waitForTimeout(80);
+  assert.match(
+    await page.locator('#history-label').textContent(),
+    /テキストを変更/,
+    'Text dialog save creates one history command',
+  );
 
   assert.equal(await page.locator('#text-x').inputValue(), '200');
   assert.equal(await page.locator('#text-y').inputValue(), '300');
   assert.equal(await page.locator('#text-fill').inputValue(), '#ef4444');
+
+  // Edit lock rejects text changes saved from the dialog and keeps it open so
+  // the draft can be corrected or discarded without mutating the model.
+  await openLayerSettings('.layer-row.active');
+  await page.locator('#layer-settings-edit-lock').check();
+  await saveLayerSettings();
+  await page.waitForTimeout(80);
+  await openLayerSettings('.layer-row.active');
+  await page.locator('#text-content').fill('LOCKED EDIT');
+  await page.locator('#layer-settings-save').click();
+  await page.waitForTimeout(80);
+  assert.equal(
+    await page.locator('#layer-settings-dialog').evaluate((element) => element.open),
+    true,
+    'Rejected locked text edit keeps the settings dialog open',
+  );
+  assert.match(
+    await page.locator('#toast').textContent(),
+    /編集ロック中のテキストレイヤーではテキスト設定を変更できません/,
+    'Locked text edit reports the rejection',
+  );
+  await cancelLayerSettings();
+  await openLayerSettings('.layer-row.active');
+  await page.locator('#layer-settings-edit-lock').uncheck();
+  await saveLayerSettings();
+  await page.waitForTimeout(80);
+  assert.equal(
+    await page.locator('#text-content').inputValue(),
+    'HELLO\nWORLD',
+    'Unlocking restores the original saved text model',
+  );
 
   const textInk = await page.evaluate(() => {
     const canvas = document.getElementById('canvas');
@@ -2596,6 +3520,61 @@ try {
   assert.equal(await page.locator('#text-content').inputValue(), 'HELLO\nWORLD');
   assert.equal(await page.locator('#text-font-size').inputValue(), '96');
   assert.equal(await page.locator('#text-fill').inputValue(), '#ef4444');
+  assert.equal(await page.locator('#text-x').inputValue(), '300');
+  assert.equal(await page.locator('#text-y').inputValue(), '350');
+
+  // Layer-unit movement mode translates the text model and its raster together.
+  await page.locator('#layer-move-mode-btn').click();
+  await page.waitForTimeout(50);
+  assert.equal(await page.locator('#layer-move-mode-btn').getAttribute('aria-pressed'), 'true');
+  assert.match(
+    await page.locator('#stroke-rule').textContent(),
+    /テキストレイヤー全体を移動/,
+    'Layer move mode rule mentions whole-text-layer movement',
+  );
+  await page.evaluate(() => {
+    for (const windowElement of document.querySelectorAll('.floating-window')) windowElement.style.visibility = 'hidden';
+  });
+  try {
+    await drawStroke({ x: 512, y: 512 }, { x: 612, y: 562 }, 10);
+  } finally {
+    await page.evaluate(() => {
+      for (const windowElement of document.querySelectorAll('.floating-window')) windowElement.style.visibility = '';
+    });
+  }
+  assert.match(
+    await page.locator('#history-label').textContent(),
+    /レイヤーを移動: テキスト 1/,
+    'Text-layer drag is recorded as one layer move command',
+  );
+  assert.equal(await page.locator('#text-x').inputValue(), '400', 'Layer drag updates the text model x');
+  assert.equal(await page.locator('#text-y').inputValue(), '400', 'Layer drag updates the text model y');
+
+  await page.locator('#layer-move-mode-btn').focus();
+  await page.keyboard.press('ArrowRight');
+  await page.waitForTimeout(60);
+  assert.equal(await page.locator('#text-x').inputValue(), '401', 'Arrow key translates the text layer x');
+  await page.keyboard.press('Shift+ArrowDown');
+  await page.waitForTimeout(60);
+  assert.equal(await page.locator('#text-y').inputValue(), '410', 'Shift+ArrowDown translates the text layer y');
+
+  for (let step = 0; step < 2; step += 1) {
+    await page.locator('#undo-btn').click();
+    await page.waitForTimeout(80);
+  }
+  assert.equal(await page.locator('#text-x').inputValue(), '400', 'Undo arrow moves returns the text x');
+  assert.equal(await page.locator('#text-y').inputValue(), '400', 'Undo arrow moves returns the text y');
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator('#text-x').inputValue(), '300', 'Undo layer drag restores the prior text x');
+  assert.equal(await page.locator('#text-y').inputValue(), '350', 'Undo layer drag restores the prior text y');
+
+  await page.locator('#redo-btn').click();
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator('#text-x').inputValue(), '400', 'Redo layer drag restores moved text x');
+  assert.equal(await page.locator('#text-y').inputValue(), '400', 'Redo layer drag restores moved text y');
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(80);
   assert.equal(await page.locator('#text-x').inputValue(), '300');
   assert.equal(await page.locator('#text-y').inputValue(), '350');
 
@@ -2732,6 +3711,2049 @@ try {
     'Tab creation is disabled at the cap',
   );
   assert.match(await page.locator('#tab-memory').textContent(), /8\/8/);
+
+  /* ---------- Window minimize / restore ---------- */
+  await clearOpfsWorkspace();
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(150);
+
+  const initialWindowControls = await page.evaluate(() => {
+    const windows = [...document.querySelectorAll('.floating-window')];
+    return {
+      count: windows.length,
+      minimizeButtons: document.querySelectorAll('.window-minimize-btn').length,
+      restoreButtons: document.querySelectorAll('.window-restore-btn').length,
+      restoreHidden: [...document.querySelectorAll('.window-restore-btn')].every((button) => button.hidden),
+      geometry: windows.map((windowElement) => ({
+        id: windowElement.id,
+        left: Number.parseFloat(windowElement.style.left),
+        top: Number.parseFloat(windowElement.style.top),
+        width: Number.parseFloat(windowElement.style.width),
+        height: Number.parseFloat(windowElement.style.height),
+      })),
+      bodyDisplay: document.getElementById('window-palette').querySelector('.window-body') && getComputedStyle(document.getElementById('window-palette').querySelector('.window-body')).display,
+    };
+  });
+  assert.equal(initialWindowControls.count, 4, 'Four floating tool windows are available');
+  assert.equal(initialWindowControls.minimizeButtons, 4, 'Every tool window has a minimize button');
+  assert.equal(initialWindowControls.restoreButtons, 4, 'Every tool window has a restore button');
+  assert.equal(initialWindowControls.restoreHidden, true, 'Restore buttons start hidden until minimized');
+
+  await page.locator('#window-palette .window-minimize-btn').click();
+  await page.waitForTimeout(80);
+  const minimizedPalette = await page.evaluate(() => {
+    const windowElement = document.getElementById('window-palette');
+    const body = windowElement.querySelector('.window-body');
+    return {
+      minimized: windowElement.classList.contains('minimized'),
+      height: Number.parseFloat(windowElement.style.height),
+      bodyDisplay: getComputedStyle(body).display,
+      minimizeHidden: windowElement.querySelector('.window-minimize-btn').hidden,
+      restoreHidden: windowElement.querySelector('.window-restore-btn').hidden,
+      titlebarHeight: windowElement.querySelector('.window-titlebar').getBoundingClientRect().height,
+    };
+  });
+  assert.equal(minimizedPalette.minimized, true, 'Minimize collapses the palette window');
+  assert.equal(minimizedPalette.bodyDisplay, 'none', 'Minimized window body is hidden');
+  assert.equal(minimizedPalette.minimizeHidden, true, 'Minimize button is hidden while minimized');
+  assert.equal(minimizedPalette.restoreHidden, false, 'Restore button appears while minimized');
+  assert.ok(minimizedPalette.height < initialWindowControls.geometry.find((entry) => entry.id === 'window-palette').height, 'Minimized window shrinks to its titlebar');
+
+  await page.locator('#window-palette .window-restore-btn').click();
+  await page.waitForTimeout(80);
+  const restoredPalette = await page.evaluate(() => {
+    const windowElement = document.getElementById('window-palette');
+    const body = windowElement.querySelector('.window-body');
+    return {
+      minimized: windowElement.classList.contains('minimized'),
+      left: Number.parseFloat(windowElement.style.left),
+      top: Number.parseFloat(windowElement.style.top),
+      width: Number.parseFloat(windowElement.style.width),
+      height: Number.parseFloat(windowElement.style.height),
+      bodyDisplay: getComputedStyle(body).display,
+      minimizeHidden: windowElement.querySelector('.window-minimize-btn').hidden,
+      restoreHidden: windowElement.querySelector('.window-restore-btn').hidden,
+    };
+  });
+  const initialPaletteGeometry = initialWindowControls.geometry.find((entry) => entry.id === 'window-palette');
+  assert.equal(restoredPalette.minimized, false, 'Restore returns the palette window');
+  assert.deepEqual(
+    { left: restoredPalette.left, top: restoredPalette.top, width: restoredPalette.width, height: restoredPalette.height },
+    {
+      left: initialPaletteGeometry.left,
+      top: initialPaletteGeometry.top,
+      width: initialPaletteGeometry.width,
+      height: initialPaletteGeometry.height,
+    },
+    'Restore returns the palette to its previous geometry',
+  );
+  assert.notEqual(restoredPalette.bodyDisplay, 'none', 'Restored window body is visible');
+  assert.equal(restoredPalette.minimizeHidden, false, 'Minimize button is visible after restore');
+  assert.equal(restoredPalette.restoreHidden, true, 'Restore button hides after restore');
+
+  for (const button of await page.locator('.window-minimize-btn').all()) {
+    await button.click();
+    await page.waitForTimeout(50);
+  }
+  assert.equal(await page.locator('.floating-window.minimized').count(), 4, 'All four tool windows can be minimized');
+  assert.equal(await page.locator('.window-restore-btn:visible').count(), 4, 'All four restore buttons become visible');
+  for (const button of await page.locator('.window-restore-btn').all()) {
+    await button.click();
+    await page.waitForTimeout(50);
+  }
+  assert.equal(await page.locator('.floating-window.minimized').count(), 0, 'All four tool windows restore');
+  assert.equal(await page.locator('.window-restore-btn:visible').count(), 0, 'Restore buttons hide again');
+
+  /* ---------- Zoom slider, paired buttons, shortcuts, and minimap drag ---------- */
+  const zoomInitial = await page.evaluate(() => {
+    const canvas = document.getElementById('canvas');
+    return {
+      slider: document.getElementById('zoom-slider').value,
+      output: document.getElementById('zoom-output').textContent,
+      canvasWidth: canvas.getBoundingClientRect().width,
+      canvasHeight: canvas.getBoundingClientRect().height,
+      scrollBehavior: getComputedStyle(document.getElementById('canvas-viewport')).scrollBehavior,
+      outDisabled: document.getElementById('zoom-out-btn').disabled,
+      inDisabled: document.getElementById('zoom-in-btn').disabled,
+      resetDisabled: document.getElementById('zoom-reset-btn').disabled,
+    };
+  });
+  assert.equal(zoomInitial.slider, '100');
+  assert.equal(zoomInitial.output, '100%');
+  assert.equal(zoomInitial.outDisabled, false);
+  assert.equal(zoomInitial.inDisabled, false);
+  assert.equal(zoomInitial.resetDisabled, true);
+  assert.equal(zoomInitial.scrollBehavior, 'auto', 'Minimap scrolling is immediate (no smooth animation)');
+
+  await setRange('#zoom-slider', 200);
+  await page.waitForTimeout(100);
+  const zoom200 = await page.evaluate(() => {
+    const canvas = document.getElementById('canvas');
+    const viewport = document.getElementById('canvas-viewport');
+    return {
+      slider: document.getElementById('zoom-slider').value,
+      output: document.getElementById('zoom-output').textContent,
+      canvasWidth: canvas.getBoundingClientRect().width,
+      canvasHeight: canvas.getBoundingClientRect().height,
+      scrollWidth: viewport.scrollWidth,
+      clientWidth: viewport.clientWidth,
+      overlayLeft: document.getElementById('minimap-viewport').style.left,
+      overlayTop: document.getElementById('minimap-viewport').style.top,
+      overlayWidth: document.getElementById('minimap-viewport').style.width,
+      overlayHeight: document.getElementById('minimap-viewport').style.height,
+    };
+  });
+  assert.equal(zoom200.slider, '200');
+  assert.equal(zoom200.output, '200%');
+  assert.ok(Math.abs(zoom200.canvasWidth - zoomInitial.canvasWidth * 2) <= 2, 'Zoom slider doubles canvas CSS width');
+  assert.ok(Math.abs(zoom200.canvasHeight - zoomInitial.canvasHeight * 2) <= 2, 'Zoom slider doubles canvas CSS height');
+  assert.ok(zoom200.scrollWidth > zoom200.clientWidth, 'Zoomed canvas is wider than the visible viewport');
+  assert.ok(Number.parseFloat(zoom200.overlayWidth) < 180, 'Visible-region rectangle shrinks when zoomed in');
+
+  await page.locator('#zoom-in-btn').click();
+  await page.waitForTimeout(60);
+  assert.equal(await page.locator('#zoom-output').textContent(), '210%', 'Zoom-in button steps by 10 percentage points');
+  await page.locator('#zoom-out-btn').click();
+  await page.waitForTimeout(60);
+  assert.equal(await page.locator('#zoom-output').textContent(), '200%', 'Zoom-out button steps by 10 percentage points');
+  await page.locator('#zoom-reset-btn').click();
+  await page.waitForTimeout(60);
+  assert.equal(await page.locator('#zoom-slider').inputValue(), '100', 'Reset button returns zoom to 100%');
+
+  await setRange('#zoom-slider', 50);
+  await page.waitForTimeout(60);
+  assert.equal(await page.locator('#zoom-out-btn').isDisabled(), true, 'Zoom-out is disabled at 50%');
+  await setRange('#zoom-slider', 400);
+  await page.waitForTimeout(60);
+  assert.equal(await page.locator('#zoom-in-btn').isDisabled(), true, 'Zoom-in is disabled at 400%');
+  await page.locator('#zoom-reset-btn').click();
+  await page.waitForTimeout(60);
+
+  // Keyboard zoom shortcuts use the same modifier convention as undo/redo.
+  await page.keyboard.press('Control+=');
+  await page.waitForTimeout(60);
+  assert.equal(await page.locator('#zoom-output').textContent(), '110%', 'Ctrl+= zooms in by 10%');
+  await page.keyboard.press('Control+-');
+  await page.waitForTimeout(60);
+  assert.equal(await page.locator('#zoom-output').textContent(), '100%', 'Ctrl+- zooms out by 10%');
+  await setRange('#zoom-slider', 200);
+  await page.waitForTimeout(60);
+  await page.keyboard.press('Control+0');
+  await page.waitForTimeout(60);
+  assert.equal(await page.locator('#zoom-slider').inputValue(), '100', 'Ctrl+0 resets zoom to 100%');
+
+  // Drag the visible-region rectangle at 300% and verify direct scrolling.
+  await setRange('#zoom-slider', 300);
+  await page.waitForTimeout(100);
+  const overlayBefore = await page.locator('#minimap-viewport').boundingBox();
+  assert.ok(overlayBefore && overlayBefore.width > 0 && overlayBefore.height > 0, 'Minimap visible-region rectangle must be draggable');
+  const scrollBefore = await page.evaluate(() => ({
+    scrollLeft: document.getElementById('canvas-viewport').scrollLeft,
+    scrollTop: document.getElementById('canvas-viewport').scrollTop,
+    overlayLeft: Number.parseFloat(document.getElementById('minimap-viewport').style.left),
+    overlayTop: Number.parseFloat(document.getElementById('minimap-viewport').style.top),
+  }));
+  await page.mouse.move(overlayBefore.x + overlayBefore.width / 2, overlayBefore.y + overlayBefore.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(overlayBefore.x + overlayBefore.width / 2 + 30, overlayBefore.y + overlayBefore.height / 2 + 20);
+  const scrollImmediately = await page.evaluate(() => ({
+    scrollLeft: document.getElementById('canvas-viewport').scrollLeft,
+    scrollTop: document.getElementById('canvas-viewport').scrollTop,
+    overlayLeft: Number.parseFloat(document.getElementById('minimap-viewport').style.left),
+    overlayTop: Number.parseFloat(document.getElementById('minimap-viewport').style.top),
+  }));
+  await page.mouse.up();
+  await page.waitForTimeout(120);
+  const scrollSettled = await page.evaluate(() => ({
+    scrollLeft: document.getElementById('canvas-viewport').scrollLeft,
+    scrollTop: document.getElementById('canvas-viewport').scrollTop,
+    overlayLeft: Number.parseFloat(document.getElementById('minimap-viewport').style.left),
+    overlayTop: Number.parseFloat(document.getElementById('minimap-viewport').style.top),
+  }));
+  assert.ok(scrollImmediately.scrollLeft > scrollBefore.scrollLeft, 'Dragging the minimap rectangle scrolls horizontally immediately');
+  assert.ok(scrollImmediately.scrollTop > scrollBefore.scrollTop, 'Dragging the minimap rectangle scrolls vertically immediately');
+  assert.ok(scrollImmediately.overlayLeft > scrollBefore.overlayLeft, 'Minimap visible-region rectangle follows horizontal scroll');
+  assert.ok(scrollImmediately.overlayTop > scrollBefore.overlayTop, 'Minimap visible-region rectangle follows vertical scroll');
+  assert.equal(scrollSettled.scrollLeft, scrollImmediately.scrollLeft, 'Scroll position is direct, without animation settling');
+  assert.equal(scrollSettled.scrollTop, scrollImmediately.scrollTop, 'Scroll position is direct, without animation settling');
+  await page.locator('#zoom-reset-btn').click();
+  await page.waitForTimeout(60);
+
+  /* ---------- Brush and eraser presets + preset settings dialog ---------- */
+  const brushPresetChips = await page.evaluate(() => [...document.querySelectorAll('#size-presets .preset-chip')].map((button) => ({
+    tool: button.dataset.presetTool,
+    size: button.dataset.size,
+    color: button.dataset.color,
+    name: button.querySelector('.preset-name').textContent,
+    pressed: button.getAttribute('aria-pressed'),
+  })));
+  assert.equal(brushPresetChips.length, 5, 'Five brush presets are offered');
+  assert.deepEqual(brushPresetChips.map((chip) => chip.size), ['2', '8', '16', '32', '64'], 'Brush preset sizes');
+  assert.deepEqual(brushPresetChips.map((chip) => chip.color), ['#111827', '#111827', '#ef4444', '#3b82f6', '#111827'], 'Brush preset colors');
+  assert.deepEqual(brushPresetChips.map((chip) => chip.pressed), ['false', 'true', 'false', 'false', 'false'], 'Standard preset starts selected');
+
+  await page.locator('#size-presets .preset-chip[data-preset-index="2"]').click();
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator('#brush-size').inputValue(), '16', 'Brush preset switches the diameter');
+  assert.match(await page.locator('#stroke-rule').textContent(), /#EF4444/, 'Brush preset switches the drawing color');
+  assert.equal(await page.locator('#size-presets .preset-chip[data-preset-index="2"]').getAttribute('aria-pressed'), 'true');
+
+  await page.locator('#size-presets .preset-chip[data-preset-index="3"]').click();
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator('#brush-size').inputValue(), '32');
+  assert.match(await page.locator('#stroke-rule').textContent(), /#3B82F6/);
+
+  await page.locator('#tool-eraser').click();
+  await page.waitForTimeout(80);
+  const eraserPresetChips = await page.evaluate(() => [...document.querySelectorAll('#size-presets .preset-chip')].map((button) => ({
+    tool: button.dataset.presetTool,
+    size: button.dataset.size,
+    color: button.dataset.color,
+    name: button.querySelector('.preset-name').textContent,
+  })));
+  assert.equal(eraserPresetChips.length, 5, 'Five eraser presets are offered');
+  assert.ok(eraserPresetChips.every((chip) => chip.tool === 'eraser'), 'Eraser tool shows its own presets');
+  assert.deepEqual(eraserPresetChips.map((chip) => chip.size), ['2', '8', '16', '32', '64'], 'Eraser preset sizes');
+  assert.deepEqual(eraserPresetChips.map((chip) => chip.color), ['#94a3b8', '#94a3b8', '#facc15', '#f97316', '#ef4444'], 'Eraser preset colors');
+  await page.locator('#size-presets .preset-chip[data-preset-index="2"]').click();
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator('#brush-size').inputValue(), '16', 'Eraser preset switches the eraser diameter');
+
+  await page.locator('#tool-brush').click();
+  await page.waitForTimeout(60);
+  await page.locator('#preset-edit-btn').click();
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator('#preset-dialog').evaluate((element) => element.open), true, 'Preset settings dialog opens');
+  assert.equal(await page.locator('#preset-setting-list .preset-setting-row').count(), 5, 'Brush tab lists five editable presets');
+
+  const brushRow0 = page.locator('#preset-setting-list .preset-setting-row[data-preset-index="0"]');
+  await brushRow0.locator('.preset-setting-name').fill('');
+  await page.locator('#preset-save').click();
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator('#preset-dialog').evaluate((element) => element.open), true, 'Invalid preset keeps the dialog open');
+  assert.match(await page.locator('#toast').textContent(), /1 to 24 characters/, 'Empty preset name is rejected');
+
+  await brushRow0.locator('.preset-setting-name').fill('細線');
+  await setRange('#preset-setting-list .preset-setting-row[data-preset-index="0"] .preset-setting-size', 4);
+  await setColorInput('#preset-setting-list .preset-setting-row[data-preset-index="0"]', '.preset-setting-color', '#00aabb');
+
+  await page.locator('#preset-tab-eraser').click();
+  await page.waitForTimeout(60);
+  assert.equal(await page.locator('#preset-tab-eraser').getAttribute('aria-selected'), 'true');
+  assert.equal(await page.locator('#preset-setting-list .preset-setting-row').count(), 5, 'Eraser tab lists five editable presets');
+  const eraserRow1 = page.locator('#preset-setting-list .preset-setting-row[data-preset-index="1"]');
+  await eraserRow1.locator('.preset-setting-name').fill('消し');
+  await setRange('#preset-setting-list .preset-setting-row[data-preset-index="1"] .preset-setting-size', 10);
+  await setColorInput('#preset-setting-list .preset-setting-row[data-preset-index="1"]', '.preset-setting-color', '#ff8800');
+  await page.locator('#preset-save').click();
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator('#preset-dialog').evaluate((element) => element.open), false, 'Valid preset settings are saved and dialog closes');
+  assert.match(await page.locator('#toast').textContent(), /プリセットを保存しました/, 'Preset save reports success');
+
+  await page.locator('#tool-brush').click();
+  await page.waitForTimeout(60);
+  const savedBrushChips = await page.evaluate(() => [...document.querySelectorAll('#size-presets .preset-chip')].map((button) => ({
+    size: button.dataset.size,
+    color: button.dataset.color,
+    name: button.querySelector('.preset-name').textContent,
+  })));
+  assert.deepEqual(savedBrushChips[0], { size: '4', color: '#00aabb', name: '細線' }, 'Edited brush preset updates the chip');
+  await page.locator('#size-presets .preset-chip[data-preset-index="0"]').click();
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator('#brush-size').inputValue(), '4', 'Edited brush preset applies its size');
+  assert.match(await page.locator('#stroke-rule').textContent(), /#00AABB/, 'Edited brush preset applies its color');
+
+  await page.locator('#tool-eraser').click();
+  await page.waitForTimeout(60);
+  const savedEraserChips = await page.evaluate(() => [...document.querySelectorAll('#size-presets .preset-chip')].map((button) => ({
+    size: button.dataset.size,
+    color: button.dataset.color,
+    name: button.querySelector('.preset-name').textContent,
+  })));
+  assert.deepEqual(savedEraserChips[1], { size: '10', color: '#ff8800', name: '消し' }, 'Edited eraser preset updates the chip');
+  await page.locator('#size-presets .preset-chip[data-preset-index="1"]').click();
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator('#brush-size').inputValue(), '10', 'Edited eraser preset applies its size');
+
+  /* ---------- New-canvas size and layer presets ---------- */
+  await clearOpfsWorkspace();
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(150);
+  await page.locator('#new-canvas-btn').click();
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator('#new-canvas-dialog').evaluate((element) => element.open), true, 'New-canvas preset dialog opens');
+  assert.equal(await page.locator('#new-size-presets .new-size-preset').count(), 4, 'New-canvas dialog offers size presets');
+  await page.locator('#new-size-presets .new-size-preset[data-width="1920"]').click();
+  await page.waitForTimeout(50);
+  assert.equal(await page.locator('#new-canvas-width').inputValue(), '1920');
+  assert.equal(await page.locator('#new-canvas-height').inputValue(), '1080');
+  assert.match(await page.locator('#dialog-description').textContent(), /1920 × 1080 px/);
+
+  await page.locator('#new-preset-add-layer').click();
+  await page.waitForTimeout(50);
+  assert.equal(await page.locator('#new-preset-layer-list .new-preset-layer-row').count(), 2, 'A layer preset row is added at the top');
+
+  const topRow = page.locator('#new-preset-layer-list .new-preset-layer-row[data-index="0"]');
+  await topRow.locator('.new-layer-name').fill('最上');
+  await topRow.locator('.new-layer-blend').selectOption('multiply');
+  await topRow.locator('.new-layer-edit-lock').check();
+  await topRow.locator('.new-layer-fixed-color-lock').check();
+  await setColorInput('#new-preset-layer-list .new-preset-layer-row[data-index="0"]', '.new-layer-fixed-color', '#0ea5e9');
+
+  const redImageDataUrl = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 32;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ff0000';
+    ctx.fillRect(0, 0, 64, 32);
+    return canvas.toDataURL('image/png');
+  });
+  const redImageBytes = Buffer.from(redImageDataUrl.split(',')[1], 'base64');
+  await topRow.locator('.new-layer-image-file').setInputFiles({
+    name: 'red-image.png',
+    mimeType: 'image/png',
+    buffer: redImageBytes,
+  });
+  await page.waitForTimeout(80);
+  assert.equal(await topRow.locator('.new-layer-image-name').textContent(), 'red-image.png', 'Initial image filename is shown in the preset row');
+  assert.equal(await topRow.locator('.new-layer-image-clear').isVisible(), true, 'Initial image can be cleared');
+
+  await page.locator('#new-preset-add-layer').click();
+  await page.waitForTimeout(50);
+  assert.equal(await page.locator('#new-preset-layer-list .new-preset-layer-row').count(), 3, 'Three layer preset rows are configured');
+  const middleRow = page.locator('#new-preset-layer-list .new-preset-layer-row[data-index="0"]');
+  await middleRow.locator('.new-layer-name').fill('中間');
+  await middleRow.locator('.new-layer-blend').selectOption('subtract');
+  await middleRow.locator('.new-layer-fixed-color-lock').check();
+  await setColorInput('#new-preset-layer-list .new-preset-layer-row[data-index="0"]', '.new-layer-fixed-color', '#00ff00');
+
+  // Reorder rows: move the new middle row down, then up, then down again.
+  await page.locator('#new-preset-layer-list .new-preset-layer-row[data-index="0"] .new-layer-move-btn[data-new-layer-action="move-down"]').click();
+  await page.waitForTimeout(50);
+  assert.deepEqual(
+    await page.evaluate(() => [...document.querySelectorAll('.new-layer-name')].map((input) => input.value)),
+    ['最上', '中間', '背景'],
+    'Move-down reorders layer presets top-to-bottom',
+  );
+  await page.locator('#new-preset-layer-list .new-preset-layer-row[data-index="1"] .new-layer-move-btn[data-new-layer-action="move-up"]').click();
+  await page.waitForTimeout(50);
+  assert.deepEqual(
+    await page.evaluate(() => [...document.querySelectorAll('.new-layer-name')].map((input) => input.value)),
+    ['中間', '最上', '背景'],
+    'Move-up reorders layer presets top-to-bottom',
+  );
+  await page.locator('#new-preset-layer-list .new-preset-layer-row[data-index="0"] .new-layer-move-btn[data-new-layer-action="move-down"]').click();
+  await page.waitForTimeout(50);
+  assert.deepEqual(
+    await page.evaluate(() => [...document.querySelectorAll('.new-layer-name')].map((input) => input.value)),
+    ['最上', '中間', '背景'],
+  );
+
+  await page.locator('#dialog-confirm').click();
+  await page.waitForFunction(() => !document.getElementById('new-canvas-dialog').open, null, { timeout: 5000 });
+  await page.waitForTimeout(220);
+
+  assert.equal(await page.locator('#doc-size-pill').textContent(), '1920 × 1080 px', 'New canvas uses the size preset');
+  assert.equal(await page.locator('.layer-row').count(), 3, 'New canvas creates the configured layers');
+  const createdLayerRows = await page.evaluate(() => {
+    const profileLayers = [...window.__canvasStudio.getProfile().layers].reverse();
+    return [...document.querySelectorAll('.layer-row')].map((row, index) => ({
+      name: row.querySelector('.layer-name').value,
+      blend: profileLayers[index].blendMode,
+      editLocked: profileLayers[index].editLocked,
+      locked: profileLayers[index].strokeColorLocked,
+      fixed: profileLayers[index].fixedColor,
+      active: row.classList.contains('active'),
+    }));
+  });
+  assert.deepEqual(createdLayerRows.map(({ name }) => name), ['最上', '中間', '背景'], 'Configured layer order is applied top-to-bottom');
+  assert.deepEqual(createdLayerRows.map(({ blend }) => blend), ['multiply', 'subtract', 'normal'], 'Configured blend modes are applied');
+  assert.deepEqual(createdLayerRows.map(({ editLocked }) => editLocked), [true, false, false], 'Configured edit locks are applied');
+  assert.deepEqual(createdLayerRows.map(({ locked }) => locked), [true, true, false], 'Configured fixed-color locks are applied');
+  assert.deepEqual(createdLayerRows.map(({ fixed }) => fixed), ['#0ea5e9', '#00ff00', '#111827']);
+  assert.equal(createdLayerRows[0].active, true, 'The top configured layer is active');
+  assert.equal(await page.locator('#active-layer-pill').textContent(), '最上');
+  assert.equal(await page.locator('#undo-btn').isDisabled(), true, 'A preset-created canvas starts with empty history');
+  assert.match(await page.locator('#stroke-rule').textContent(), /編集ロック/, 'Locked active layer is reported in the stroke rule');
+
+  // The initial image is contain-fitted centered with no upscaling (64x32 in 1920x1080), and the multiply layer paints red over the white base.
+  assert.deepEqual(await pixel(960, 540), [255, 0, 0, 255], 'Initial image is loaded into the configured layer at canvas center');
+  assert.deepEqual(await pixel(0, 0), [255, 255, 255, 255], 'Canvas background remains white outside the initial image');
+
+  // Edit lock blocks strokes, clearing, and preserves history until unlocked.
+  await drawDot({ x: 960, y: 540 });
+  assert.deepEqual(await pixel(960, 540), [255, 0, 0, 255], 'Brush stroke is blocked on an edit-locked layer');
+  assert.equal(await page.locator('#undo-btn').isDisabled(), true, 'Blocked stroke does not alter history');
+  await page.locator('#clear-layer-btn').click();
+  await page.waitForTimeout(80);
+  assert.match(await page.locator('#toast').textContent(), /編集ロック/, 'Clear action is rejected while the layer is edit-locked');
+  assert.deepEqual(await pixel(960, 540), [255, 0, 0, 255], 'Clear action does not remove locked-layer pixels');
+
+  // Layer-unit movement mode also rejects drags and arrow keys on a locked layer.
+  await page.locator('#layer-move-mode-btn').click();
+  await page.waitForTimeout(50);
+  assert.equal(await page.locator('#layer-move-mode-btn').getAttribute('aria-pressed'), 'true');
+  await page.evaluate(() => {
+    for (const windowElement of document.querySelectorAll('.floating-window')) windowElement.style.visibility = 'hidden';
+  });
+  try {
+    await drawStroke({ x: 960, y: 540 }, { x: 990, y: 540 }, 10);
+  } finally {
+    await page.evaluate(() => {
+      for (const windowElement of document.querySelectorAll('.floating-window')) windowElement.style.visibility = '';
+    });
+  }
+  assert.match(await page.locator('#toast').textContent(), /編集ロック/, 'Locked layer rejects a drag move');
+  assert.equal(await page.locator('#undo-btn').isDisabled(), true, 'Rejected drag move does not enter history');
+  assert.deepEqual(await pixel(960, 540), [255, 0, 0, 255], 'Rejected drag move preserves locked-layer pixels');
+
+  await page.locator('#layer-move-mode-btn').focus();
+  await page.keyboard.press('ArrowRight');
+  await page.waitForTimeout(60);
+  assert.match(await page.locator('#toast').textContent(), /編集ロック/, 'Locked layer rejects arrow-key movement');
+  assert.equal(await page.locator('#undo-btn').isDisabled(), true, 'Rejected arrow move does not enter history');
+  assert.deepEqual(await pixel(960, 540), [255, 0, 0, 255], 'Rejected arrow move preserves locked-layer pixels');
+
+  // Range selection is rejected while locked, even though the canvas center is free of floating windows.
+  await page.locator('#tool-color-select').click();
+  await page.waitForTimeout(50);
+  await page.evaluate(() => {
+    for (const windowElement of document.querySelectorAll('.floating-window')) windowElement.style.visibility = 'hidden';
+  });
+  try {
+    await drawDot({ x: 960, y: 540 });
+  } finally {
+    await page.evaluate(() => {
+      for (const windowElement of document.querySelectorAll('.floating-window')) windowElement.style.visibility = '';
+    });
+  }
+  assert.match(await page.locator('#toast').textContent(), /範囲選択できません/, 'Selection is rejected while the layer is edit-locked');
+  assert.equal(await page.locator('#selection-status').textContent(), '選択範囲なし', 'Rejected selection does not create a selection');
+  await page.locator('#tool-brush').click();
+  await page.waitForTimeout(50);
+
+  assert.equal(
+    await page.locator('.layer-row.active .layer-edit-lock-input').count(),
+    0,
+    'Inline edit-lock checkbox is not editable in the normal layer row',
+  );
+  await openLayerSettings('.layer-row.active');
+  assert.equal(await page.locator('#layer-settings-edit-lock').isChecked(), true);
+  await page.locator('#layer-settings-edit-lock').uncheck();
+  await saveLayerSettings();
+  await page.waitForTimeout(80);
+  assert.equal(
+    await page.locator('.layer-row.active .layer-edit-lock-badge').count(),
+    0,
+    'Edit lock badge is removed after unlocking',
+  );
+  assert.match(await page.locator('#history-label').textContent(), /編集ロックを解除/, 'Edit-lock toggle is recorded as UNDO history');
+  await drawDot({ x: 600, y: 300 });
+  assert.deepEqual(await pixel(600, 300), [14, 165, 233, 255], 'Unlocked layer accepts strokes with its fixed color');
+
+  // A stored selection can be rotated only while unlocked; re-locking rejects the
+  // rotation operation, and clearing the selection removes its editing overlay.
+  await page.locator('#tool-color-select').click();
+  await page.waitForTimeout(50);
+  await page.evaluate(() => {
+    for (const windowElement of document.querySelectorAll('.floating-window')) windowElement.style.visibility = 'hidden';
+  });
+  try {
+    await drawDot({ x: 960, y: 540 });
+  } finally {
+    await page.evaluate(() => {
+      for (const windowElement of document.querySelectorAll('.floating-window')) windowElement.style.visibility = '';
+    });
+  }
+  assert.notEqual(await page.locator('#selection-status').textContent(), '選択範囲なし', 'Color selection is created on the unlocked layer');
+  assert.equal(await page.locator('#rotate-selection-btn').isDisabled(), false);
+  await openLayerSettings('.layer-row.active');
+  await page.locator('#layer-settings-edit-lock').check();
+  await saveLayerSettings();
+  await page.waitForTimeout(80);
+  assert.match(await page.locator('#history-label').textContent(), /編集をロック/, 'Re-locking is recorded in history');
+  assert.equal(
+    await page.locator('.layer-row.active .layer-edit-lock-badge').textContent(),
+    '編集ロック',
+    'Edit lock badge appears after re-locking',
+  );
+  await page.locator('#rotate-selection-btn').click();
+  await page.waitForTimeout(80);
+  assert.match(await page.locator('#toast').textContent(), /画像を回転できません/, 'Image rotation is rejected while the layer is edit-locked');
+  await page.locator('#clear-selection-btn').click();
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator('#selection-status').textContent(), '選択範囲なし', 'Selection overlay can be cleared after the rejected rotation');
+  assert.deepEqual(await pixel(960, 540), [255, 0, 0, 255], 'Rejected rotation leaves image pixels unchanged');
+  await page.locator('#tool-brush').click();
+  await page.waitForTimeout(50);
+
+  // Reopening the dialog restores the last accepted preset, including the image file.
+  await page.locator('#new-canvas-btn').click();
+  await page.waitForTimeout(80);
+  const reopenedRows = await page.evaluate(() => [...document.querySelectorAll('.new-preset-layer-row')].map((row) => ({
+    name: row.querySelector('.new-layer-name').value,
+    blend: row.querySelector('.new-layer-blend').value,
+    editLocked: row.querySelector('.new-layer-edit-lock').checked,
+    locked: row.querySelector('.new-layer-fixed-color-lock').checked,
+    fixed: row.querySelector('.new-layer-fixed-color').value,
+    imageName: row.querySelector('.new-layer-image-name').textContent,
+    hasClear: !row.querySelector('.new-layer-image-clear').hidden,
+  })));
+  assert.deepEqual(reopenedRows.map(({ name }) => name), ['最上', '中間', '背景'], 'Last accepted preset is retained for the next dialog');
+  assert.deepEqual(reopenedRows.map(({ blend }) => blend), ['multiply', 'subtract', 'normal']);
+  assert.deepEqual(reopenedRows.map(({ editLocked }) => editLocked), [true, false, false]);
+  assert.deepEqual(reopenedRows.map(({ locked }) => locked), [true, true, false]);
+  assert.deepEqual(reopenedRows.map(({ fixed }) => fixed), ['#0ea5e9', '#00ff00', '#111827']);
+  assert.equal(reopenedRows[0].imageName, 'red-image.png', 'Accepted initial image file is retained');
+  assert.equal(reopenedRows[0].hasClear, true);
+
+  // A bad initial image fails before mutating the current canvas, so the existing
+  // drawing and dialog contents remain intact.
+  const reopenedTop = page.locator('.new-preset-layer-row[data-index="0"]');
+  await reopenedTop.locator('.new-layer-image-file').setInputFiles({
+    name: 'broken.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from('not a png image'),
+  });
+  await page.waitForTimeout(80);
+  await page.locator('#dialog-confirm').click();
+  await page.waitForTimeout(500);
+  assert.equal(await page.locator('#new-canvas-dialog').evaluate((element) => element.open), true, 'Failed image decode keeps the dialog open');
+  assert.match(await page.locator('#toast').textContent(), /初期読み込み画像/, 'Failed initial image decode reports an error');
+  assert.equal(await page.locator('#doc-size-pill').textContent(), '1920 × 1080 px', 'Failed new-canvas creation preserves the existing size');
+  assert.deepEqual(await pixel(960, 540), [255, 0, 0, 255], 'Failed new-canvas creation preserves existing pixels');
+  assert.equal(await page.locator('.layer-row').count(), 3, 'Failed new-canvas creation preserves existing layers');
+  await page.locator('#dialog-cancel').click();
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator('#new-canvas-dialog').evaluate((element) => element.open), false, 'New-canvas dialog can be cancelled after a failed image');
+
+  /* ---------- Current-canvas image import ---------- */
+  await clearOpfsWorkspace();
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(150);
+
+  async function pngBytes(width, height, fill) {
+    const dataUrl = await page.evaluate(({ canvasWidth, canvasHeight, fillColor }) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvasWidth;
+      canvas.height = canvasHeight;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = fillColor;
+      ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+      return canvas.toDataURL('image/png');
+    }, { canvasWidth: width, canvasHeight: height, fillColor: fill });
+    return Buffer.from(dataUrl.split(',')[1], 'base64');
+  }
+
+  const importRedBytes = await pngBytes(64, 32, '#ff0000');
+  const importLargeGreenBytes = await pngBytes(2048, 1024, '#00ff00');
+
+  const layerNames = () => page.locator('.layer-name').evaluateAll((inputs) => inputs.map((input) => input.value));
+
+  await page.locator('#image-import-btn').click();
+  await page.waitForTimeout(80);
+  assert.equal(
+    await page.locator('#image-import-dialog').evaluate((element) => element.open),
+    true,
+    'Image import dialog opens',
+  );
+  assert.equal(
+    await page.locator('#image-import-confirm').isDisabled(),
+    true,
+    'Import cannot be confirmed before selecting a file',
+  );
+  assert.equal(
+    await page.locator('#image-import-meta').textContent(),
+    '画像ファイルを選択してください。',
+    'Image dialog starts with a file-selection prompt',
+  );
+
+  await page.locator('#image-import-file').setInputFiles({
+    name: 'red-image.png',
+    mimeType: 'image/png',
+    buffer: importRedBytes,
+  });
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator('#image-import-confirm').isEnabled(), true, 'Confirm enables once a file is selected');
+  assert.match(
+    await page.locator('#image-import-meta').textContent(),
+    /red-image\.png.*新しいレイヤー/,
+    'Image dialog metadata reports filename and destination',
+  );
+
+  await page.locator('#image-import-cancel').click();
+  await page.waitForTimeout(80);
+  assert.equal(
+    await page.locator('#image-import-dialog').evaluate((element) => element.open),
+    false,
+    'Image import dialog can be cancelled',
+  );
+  assert.equal(
+    await page.locator('#image-import-confirm').isDisabled(),
+    true,
+    'Cancel resets the image dialog file selection',
+  );
+  assert.equal(await page.locator('#image-import-meta').textContent(), '画像ファイルを選択してください。');
+
+  // Default destination: add a transparent paint layer directly above the active
+  // layer, centered on the document, with no enlargement of a small image.
+  await page.locator('#image-import-btn').click();
+  await page.waitForTimeout(80);
+  await page.locator('#image-import-file').setInputFiles({
+    name: 'red-image.png',
+    mimeType: 'image/png',
+    buffer: importRedBytes,
+  });
+  await page.waitForTimeout(80);
+  await page.locator('#image-import-confirm').click();
+  await page.waitForTimeout(500);
+
+  assert.equal(
+    await page.locator('#image-import-dialog').evaluate((element) => element.open),
+    false,
+    'Successful image import closes the dialog',
+  );
+  assert.match(
+    await page.locator('#toast').textContent(),
+    /画像「red-image\.png」を新しいレイヤー「red-image」へ読み込みました（64 × 32 px）/,
+    'Import toast reports layer, filename, and drawn dimensions',
+  );
+  assert.match(
+    await page.locator('#history-label').textContent(),
+    /画像を読み込む: red-image\.png/,
+    'Image import is recorded as one history command',
+  );
+  assert.deepEqual(
+    await layerNames(),
+    ['red-image', '背景'],
+    'Imported image layer is inserted directly above the active layer',
+  );
+  assert.equal(await page.locator('#active-layer-pill').textContent(), 'red-image');
+  assert.deepEqual(await pixel(512, 512), [255, 0, 0, 255], 'Small image is drawn centered at native size');
+  assert.deepEqual(await pixel(479, 512), [255, 255, 255, 255], 'Native-size image does not enlarge or shift left');
+
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(120);
+  assert.deepEqual(await layerNames(), ['背景'], 'Undo removes the imported image layer');
+  assert.equal(await page.locator('#active-layer-pill').textContent(), '背景', 'Undo restores the previously active layer');
+  assert.deepEqual(await pixel(512, 512), [255, 255, 255, 255], 'Undo removes the imported pixels');
+  await page.locator('#redo-btn').click();
+  await page.waitForTimeout(120);
+  assert.deepEqual(await layerNames(), ['red-image', '背景'], 'Redo restores the imported image layer');
+  assert.equal(await page.locator('#active-layer-pill').textContent(), 'red-image');
+  assert.deepEqual(await pixel(512, 512), [255, 0, 0, 255], 'Redo restores the imported pixels');
+
+  // A larger image is scaled down to fit while preserving aspect ratio and
+  // staying centered.
+  await page.locator('#image-import-btn').click();
+  await page.waitForTimeout(80);
+  await page.locator('#image-import-file').setInputFiles({
+    name: 'large-green.png',
+    mimeType: 'image/png',
+    buffer: importLargeGreenBytes,
+  });
+  await page.waitForTimeout(100);
+  await page.locator('#image-import-confirm').click();
+  await page.waitForTimeout(500);
+  assert.match(
+    await page.locator('#toast').textContent(),
+    /新しいレイヤー「large-green」へ読み込みました（1024 × 512 px）/,
+    'Large image is scaled down to fit the document',
+  );
+  assert.deepEqual(
+    await layerNames(),
+    ['large-green', 'red-image', '背景'],
+    'A new imported image layer is inserted above the current active layer',
+  );
+  assert.deepEqual(await pixel(512, 256), [0, 255, 0, 255], 'Scaled image reaches its centered top edge');
+  assert.deepEqual(await pixel(512, 255), [255, 255, 255, 255], 'Scaled image does not move above its centered placement');
+  assert.deepEqual(await pixel(0, 256), [0, 255, 0, 255], 'Scaled image fits the full document width');
+  assert.deepEqual(await pixel(512, 768), [255, 255, 255, 255], 'Scaled image ends at its centered bottom edge');
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(120);
+  assert.deepEqual(await layerNames(), ['red-image', '背景'], 'Undo removes the scaled image layer');
+  assert.deepEqual(await pixel(512, 512), [255, 0, 0, 255], 'Undo reveals the previous imported image layer');
+
+  // Overlay and replace modes operate on the selected paint layer and preserve
+  // existing content unless the layer is replaced. Undo/redo capture full pixels.
+  await clearOpfsWorkspace();
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(150);
+  await page.locator('#color-picker').evaluate((element) => {
+    element.value = '#3b82f6';
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await page.waitForTimeout(60);
+  await page.locator('#add-layer-btn').click();
+  await page.waitForTimeout(100);
+  await setBrush(20);
+  await drawStroke({ x: 100, y: 512 }, { x: 900, y: 512 }, 18);
+  assert.deepEqual(await layerNames(), ['レイヤー 1', '背景']);
+  assert.deepEqual(await pixel(400, 512), [59, 130, 246, 255], 'Selected paint layer contains a blue stroke');
+  assert.deepEqual(await pixel(512, 512), [59, 130, 246, 255], 'Blue stroke covers the document center');
+
+  await page.locator('#image-import-btn').click();
+  await page.waitForTimeout(80);
+  await page.locator('#image-import-file').setInputFiles({
+    name: 'red-image.png',
+    mimeType: 'image/png',
+    buffer: importRedBytes,
+  });
+  await page.locator('#image-import-target').selectOption('active-overlay');
+  await page.waitForTimeout(80);
+  assert.match(
+    await page.locator('#image-import-meta').textContent(),
+    /選択中のレイヤーへ重ねる/,
+    'Destination metadata reflects overlay mode',
+  );
+  assert.match(
+    await page.locator('#image-import-hint').textContent(),
+    /既存の画素の上へ画像を重ねます/,
+    'Overlay hint names the selected paint layer',
+  );
+  await page.locator('#image-import-confirm').click();
+  await page.waitForTimeout(500);
+  assert.match(
+    await page.locator('#history-label').textContent(),
+    /画像を読み込む（重ねる）: red-image\.png → レイヤー 1/,
+    'Overlay import is recorded as one history command',
+  );
+  assert.match(
+    await page.locator('#toast').textContent(),
+    /画像「red-image\.png」をレイヤー「レイヤー 1」へ重ねました（64 × 32 px）/,
+    'Overlay import toast reports the target layer',
+  );
+  assert.deepEqual(await pixel(512, 512), [255, 0, 0, 255], 'Overlay image covers the document center');
+  assert.deepEqual(await pixel(400, 512), [59, 130, 246, 255], 'Overlay preserves existing layer pixels outside the image');
+
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(120);
+  assert.deepEqual(await pixel(512, 512), [59, 130, 246, 255], 'Undo overlay restores the covered blue pixels');
+  assert.deepEqual(await pixel(400, 512), [59, 130, 246, 255], 'Undo overlay preserves the rest of the stroke');
+  await page.locator('#redo-btn').click();
+  await page.waitForTimeout(120);
+  assert.deepEqual(await pixel(512, 512), [255, 0, 0, 255], 'Redo overlay restores the centered image');
+  assert.deepEqual(await pixel(400, 512), [59, 130, 246, 255], 'Redo overlay preserves existing layer pixels');
+
+  // Return to the original blue stroke before replacing, so undo proves the
+  // entire pre-replace raster is restored.
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(120);
+  assert.deepEqual(await pixel(512, 512), [59, 130, 246, 255], 'Undo overlay returns to the original blue layer');
+
+  await page.locator('#image-import-btn').click();
+  await page.waitForTimeout(80);
+  await page.locator('#image-import-file').setInputFiles({
+    name: 'red-image.png',
+    mimeType: 'image/png',
+    buffer: importRedBytes,
+  });
+  await page.locator('#image-import-target').selectOption('active-replace');
+  await page.waitForTimeout(80);
+  assert.match(
+    await page.locator('#image-import-hint').textContent(),
+    /画素を画像で置き換えます/,
+    'Replace hint explains that undo restores the layer',
+  );
+  await page.locator('#image-import-confirm').click();
+  await page.waitForTimeout(500);
+  assert.match(
+    await page.locator('#history-label').textContent(),
+    /画像を読み込む（置き換え）: red-image\.png → レイヤー 1/,
+    'Replace import is recorded as one history command',
+  );
+  assert.match(
+    await page.locator('#toast').textContent(),
+    /画像「red-image\.png」でレイヤー「レイヤー 1」を置き換えました（64 × 32 px）/,
+    'Replace import toast reports the replaced layer',
+  );
+  assert.deepEqual(await pixel(512, 512), [255, 0, 0, 255], 'Replace image covers the document center');
+  assert.deepEqual(await pixel(400, 512), [255, 255, 255, 255], 'Replace clears the previous layer pixels');
+  assert.deepEqual(await layerNames(), ['レイヤー 1', '背景'], 'Replace keeps the layer stack unchanged');
+
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(120);
+  assert.deepEqual(await pixel(512, 512), [59, 130, 246, 255], 'Undo replace restores all old layer pixels');
+  assert.deepEqual(await pixel(400, 512), [59, 130, 246, 255], 'Undo replace restores the blue stroke outside the image');
+  await page.locator('#redo-btn').click();
+  await page.waitForTimeout(120);
+  assert.deepEqual(await pixel(512, 512), [255, 0, 0, 255], 'Redo replace shows the centered image');
+  assert.deepEqual(await pixel(400, 512), [255, 255, 255, 255], 'Redo replace clears pixels again');
+
+  // A broken file fails during decode before mutating pixels, layers, or history.
+  const historyBeforeFailedDecode = await page.locator('#history-label').textContent();
+  await page.locator('#image-import-btn').click();
+  await page.waitForTimeout(80);
+  await page.locator('#image-import-file').setInputFiles({
+    name: 'broken.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from('not a png image'),
+  });
+  await page.locator('#image-import-target').selectOption('active-overlay');
+  await page.waitForTimeout(80);
+  await page.locator('#image-import-confirm').click();
+  await page.waitForTimeout(500);
+  assert.equal(
+    await page.locator('#image-import-dialog').evaluate((element) => element.open),
+    true,
+    'Failed image decode keeps the dialog open',
+  );
+  assert.match(
+    await page.locator('#toast').textContent(),
+    /画像ファイルを読み込めませんでした/,
+    'Failed image decode reports an error',
+  );
+  assert.deepEqual(await pixel(512, 512), [255, 0, 0, 255], 'Failed decode preserves composite pixels');
+  assert.deepEqual(await layerNames(), ['レイヤー 1', '背景'], 'Failed decode preserves layer stack');
+  assert.equal(
+    await page.locator('#history-label').textContent(),
+    historyBeforeFailedDecode,
+    'Failed decode does not add a history command',
+  );
+  await page.locator('#image-import-cancel').click();
+  await page.waitForTimeout(80);
+
+  // Edit-locked layers reject overlay/replace imports before any mutation.
+  await openLayerSettings('.layer-row.active');
+  await page.locator('#layer-settings-edit-lock').check();
+  await saveLayerSettings();
+  await page.waitForTimeout(120);
+  const historyBeforeLockedImport = await page.locator('#history-label').textContent();
+  await page.locator('#image-import-btn').click();
+  await page.waitForTimeout(80);
+  await page.locator('#image-import-file').setInputFiles({
+    name: 'red-image.png',
+    mimeType: 'image/png',
+    buffer: importRedBytes,
+  });
+  await page.locator('#image-import-target').selectOption('active-overlay');
+  await page.waitForTimeout(80);
+  assert.match(
+    await page.locator('#image-import-hint').textContent(),
+    /編集ロック中です/,
+    'Locked-layer hint explains that import is unavailable',
+  );
+  await page.locator('#image-import-confirm').click();
+  await page.waitForTimeout(500);
+  assert.equal(
+    await page.locator('#image-import-dialog').evaluate((element) => element.open),
+    true,
+    'Rejected locked import keeps the dialog open',
+  );
+  assert.match(
+    await page.locator('#toast').textContent(),
+    /編集ロック中のレイヤーには画像を読み込めません/,
+    'Locked active layer rejects overlay import',
+  );
+  assert.deepEqual(await pixel(512, 512), [255, 0, 0, 255], 'Locked import preserves composite pixels');
+  assert.equal(
+    await page.locator('#history-label').textContent(),
+    historyBeforeLockedImport,
+    'Locked import does not add a history command',
+  );
+  await page.locator('#image-import-cancel').click();
+  await page.waitForTimeout(80);
+  await openLayerSettings('.layer-row.active');
+  await page.locator('#layer-settings-edit-lock').uncheck();
+  await saveLayerSettings();
+  await page.waitForTimeout(120);
+
+  // Text layers cannot receive raster image imports.
+  await page.locator('#add-text-layer-btn').click();
+  await page.waitForTimeout(240);
+  assert.deepEqual(await layerNames(), ['テキスト 1', 'レイヤー 1', '背景']);
+  const historyBeforeTextImport = await page.locator('#history-label').textContent();
+  const textLayerCenterPixel = await pixel(512, 512);
+  await page.locator('#image-import-btn').click();
+  await page.waitForTimeout(80);
+  await page.locator('#image-import-file').setInputFiles({
+    name: 'red-image.png',
+    mimeType: 'image/png',
+    buffer: importRedBytes,
+  });
+  await page.locator('#image-import-target').selectOption('active-overlay');
+  await page.waitForTimeout(80);
+  assert.match(
+    await page.locator('#image-import-hint').textContent(),
+    /テキストレイヤーです/,
+    'Text-layer hint explains that a paint layer is required',
+  );
+  await page.locator('#image-import-confirm').click();
+  await page.waitForTimeout(500);
+  assert.equal(
+    await page.locator('#image-import-dialog').evaluate((element) => element.open),
+    true,
+    'Rejected text-layer import keeps the dialog open',
+  );
+  assert.match(
+    await page.locator('#toast').textContent(),
+    /テキストレイヤーには画像を読み込めません/,
+    'Text layer rejects raster image import',
+  );
+  assert.deepEqual(
+    await pixel(512, 512),
+    textLayerCenterPixel,
+    'Rejected text-layer import preserves composite pixels',
+  );
+  assert.equal(
+    await page.locator('#history-label').textContent(),
+    historyBeforeTextImport,
+    'Rejected text-layer import does not add a history command',
+  );
+  await page.locator('#image-import-cancel').click();
+  await page.waitForTimeout(80);
+
+  /* ---------- Embedded image import dialog ---------- */
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  await page.waitForTimeout(120);
+
+  const embedImageSetup = await page.evaluate(async () => {
+    const { createCanvasStudio } = await import('./js/widget-api.js');
+    const host = document.createElement('div');
+    host.id = 'embed-image-host';
+    host.style.position = 'fixed';
+    host.style.left = '280px';
+    host.style.top = '48px';
+    host.style.zIndex = '20';
+    document.body.appendChild(host);
+
+    const studio = createCanvasStudio({
+      container: host,
+      imageSize: { width: 480, height: 360 },
+      widgetSize: { width: 800, height: 680 },
+      profile: {
+        layers: [{ name: '背景', blendMode: 'normal', fill: '#ffffff' }],
+        activeLayer: '背景',
+      },
+    });
+    window.__embedImageStudio = studio;
+
+    const shadow = host.shadowRoot;
+    const links = [...shadow.querySelectorAll('link[rel="stylesheet"]')];
+    await Promise.all(links.map((link) => {
+      if (link.sheet) return Promise.resolve();
+      return new Promise((resolve) => {
+        link.addEventListener('load', resolve, { once: true });
+        link.addEventListener('error', resolve, { once: true });
+        setTimeout(resolve, 1000);
+      });
+    }));
+    await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 40)));
+
+    return {
+      dialogPresent: shadow.getElementById('image-import-dialog') !== null,
+      importButtonPresent: shadow.getElementById('image-import-btn') !== null,
+      confirmDisabled: shadow.getElementById('image-import-confirm').disabled,
+      rows: [...shadow.querySelectorAll('.layer-row .layer-name')].map((input) => input.value),
+    };
+  });
+  assert.equal(embedImageSetup.dialogPresent, true, 'Embedded widget mounts the image import dialog');
+  assert.equal(embedImageSetup.importButtonPresent, true, 'Embedded widget mounts the image import button');
+  assert.equal(embedImageSetup.confirmDisabled, true, 'Embedded image import dialog starts without a file');
+  assert.deepEqual(embedImageSetup.rows, ['背景']);
+
+  await page.locator('#embed-image-host #image-import-btn').click();
+  await page.waitForTimeout(80);
+  assert.equal(
+    await page.locator('#embed-image-host #image-import-dialog').evaluate((element) => element.open),
+    true,
+    'Embedded image import dialog opens',
+  );
+  await page.locator('#embed-image-host #image-import-file').setInputFiles({
+    name: 'red-image.png',
+    mimeType: 'image/png',
+    buffer: importRedBytes,
+  });
+  await page.waitForTimeout(100);
+  assert.match(
+    await page.locator('#embed-image-host #image-import-meta').textContent(),
+    /red-image\.png.*新しいレイヤー/,
+    'Embedded image dialog reports the selected file and destination',
+  );
+  await page.locator('#embed-image-host #image-import-confirm').click();
+  await page.waitForTimeout(500);
+
+  assert.equal(
+    await page.locator('#embed-image-host #image-import-dialog').evaluate((element) => element.open),
+    false,
+    'Embedded image import closes the dialog on success',
+  );
+  assert.match(
+    await page.locator('#embed-image-host #toast').textContent(),
+    /新しいレイヤー「red-image」へ読み込みました（64 × 32 px）/,
+    'Embedded image import toast reports the centered native-size image',
+  );
+  assert.deepEqual(
+    await page.evaluate(() => [...document.getElementById('embed-image-host').shadowRoot.querySelectorAll('.layer-row .layer-name')]
+      .map((input) => input.value)),
+    ['red-image', '背景'],
+    'Embedded image import inserts a new paint layer above the active layer',
+  );
+  const embeddedImagePixels = await page.evaluate(() => {
+    const rgba = window.__embedImageStudio.exportRGBA();
+    const sample = (x, y) => Array.from(rgba.slice((y * 480 + x) * 4, (y * 480 + x) * 4 + 4));
+    return { center: sample(240, 180), outsideLeft: sample(207, 180) };
+  });
+  assert.deepEqual(embeddedImagePixels.center, [255, 0, 0, 255], 'Embedded imported image is centered on the 480×360 document');
+  assert.deepEqual(embeddedImagePixels.outsideLeft, [255, 255, 255, 255], 'Embedded small image is not enlarged');
+
+  await page.locator('#embed-image-host #undo-btn').click();
+  await page.waitForTimeout(120);
+  assert.deepEqual(
+    await page.evaluate(() => [...document.getElementById('embed-image-host').shadowRoot.querySelectorAll('.layer-row .layer-name')]
+      .map((input) => input.value)),
+    ['背景'],
+    'Embedded undo removes the imported image layer',
+  );
+  const embeddedUndoCenter = await page.evaluate(() => {
+    const rgba = window.__embedImageStudio.exportRGBA();
+    return Array.from(rgba.slice((180 * 480 + 240) * 4, (180 * 480 + 240) * 4 + 4));
+  });
+  assert.deepEqual(embeddedUndoCenter, [255, 255, 255, 255], 'Embedded undo removes the imported pixels');
+  await page.locator('#embed-image-host #redo-btn').click();
+  await page.waitForTimeout(120);
+  assert.deepEqual(
+    await page.evaluate(() => [...document.getElementById('embed-image-host').shadowRoot.querySelectorAll('.layer-row .layer-name')]
+      .map((input) => input.value)),
+    ['red-image', '背景'],
+    'Embedded redo restores the imported image layer',
+  );
+  const embeddedRedoCenter = await page.evaluate(() => {
+    const rgba = window.__embedImageStudio.exportRGBA();
+    return Array.from(rgba.slice((180 * 480 + 240) * 4, (180 * 480 + 240) * 4 + 4));
+  });
+  assert.deepEqual(embeddedRedoCenter, [255, 0, 0, 255], 'Embedded redo restores the imported pixels');
+
+  await page.evaluate(() => {
+    window.__embedImageStudio.destroy();
+    delete window.__embedImageStudio;
+    document.getElementById('embed-image-host')?.remove();
+  });
+
+  /* ---------- Embedded preset/zoom/edit-lock profile plumbing ---------- */
+  const embeddedPresetSetup = await page.evaluate(async () => {
+    const { createCanvasStudio } = await import('./js/widget-api.js');
+    const host = document.createElement('div');
+    host.id = 'embed-feature-host';
+    host.style.position = 'fixed';
+    host.style.left = '280px';
+    host.style.top = '48px';
+    host.style.zIndex = '30';
+    document.body.appendChild(host);
+
+    const brushPresets = [
+      { name: '極細', size: 3, color: '#00ff00' },
+      { name: '細', size: 9, color: '#00aa00' },
+      { name: '中', size: 15, color: '#ef4444' },
+      { name: '太', size: 27, color: '#3b82f6' },
+      { name: '特大', size: 45, color: '#111827' },
+    ];
+    const eraserPresets = [
+      { name: '消細', size: 4, color: '#94a3b8' },
+      { name: '消中', size: 12, color: '#facc15' },
+      { name: '消大', size: 20, color: '#f97316' },
+      { name: '消太', size: 36, color: '#ef4444' },
+      { name: '消特大', size: 70, color: '#111827' },
+    ];
+
+    const studio = createCanvasStudio({
+      container: host,
+      imageSize: { width: 480, height: 360 },
+      widgetSize: { width: 800, height: 680 },
+      profile: {
+        layers: [{
+          name: '背景',
+          blendMode: 'normal',
+          fill: '#ffffff',
+          editLocked: true,
+          strokeColorLocked: false,
+          fixedColor: '#111827',
+        }],
+        activeLayer: 0,
+        palette: ['#111827', '#ef4444', '#3b82f6'],
+        color: '#ef4444',
+        brushSize: 15,
+        brushPresets,
+        eraserPresets,
+        zoom: 150,
+        colorBoundary: 24,
+        tool: 'brush',
+      },
+    });
+    window.__embedFeatureStudio = studio;
+
+    const shadow = host.shadowRoot;
+    const links = [...shadow.querySelectorAll('link[rel="stylesheet"]')];
+    await Promise.all(links.map((link) => {
+      if (link.sheet) return Promise.resolve();
+      return new Promise((resolve) => {
+        link.addEventListener('load', resolve, { once: true });
+        link.addEventListener('error', resolve, { once: true });
+        setTimeout(resolve, 1000);
+      });
+    }));
+    await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 40)));
+
+    const canvas = shadow.getElementById('canvas');
+    const canvasRect = canvas.getBoundingClientRect();
+    const profile = studio.getProfile();
+    const chips = [...shadow.querySelectorAll('.preset-chip')].map((chip) => ({
+      size: chip.dataset.size,
+      color: chip.dataset.color,
+      name: chip.querySelector('.preset-name').textContent,
+      pressed: chip.getAttribute('aria-pressed'),
+    }));
+    return {
+      profile,
+      chips,
+      zoomSlider: shadow.getElementById('zoom-slider').value,
+      zoomOutput: shadow.getElementById('zoom-output').textContent,
+      canvasCssWidth: canvasRect.width,
+      canvasCssHeight: canvasRect.height,
+      editLocked: profile.layers[0].editLocked,
+      strokeRule: shadow.getElementById('stroke-rule').textContent,
+      historyLabel: shadow.getElementById('history-label').textContent,
+    };
+  });
+
+  assert.deepEqual(embeddedPresetSetup.profile.brushPresets, [
+    { name: '極細', size: 3, color: '#00ff00' },
+    { name: '細', size: 9, color: '#00aa00' },
+    { name: '中', size: 15, color: '#ef4444' },
+    { name: '太', size: 27, color: '#3b82f6' },
+    { name: '特大', size: 45, color: '#111827' },
+  ], 'Embedded profile brush presets are normalized and exposed by getProfile');
+  assert.deepEqual(embeddedPresetSetup.profile.eraserPresets, [
+    { name: '消細', size: 4, color: '#94a3b8' },
+    { name: '消中', size: 12, color: '#facc15' },
+    { name: '消大', size: 20, color: '#f97316' },
+    { name: '消太', size: 36, color: '#ef4444' },
+    { name: '消特大', size: 70, color: '#111827' },
+  ], 'Embedded profile eraser presets are normalized and exposed by getProfile');
+  assert.equal(embeddedPresetSetup.profile.zoom, 150, 'Embedded profile zoom is normalized');
+  assert.equal(embeddedPresetSetup.profile.layers[0].editLocked, true, 'Embedded profile edit lock is normalized');
+  assert.equal(embeddedPresetSetup.zoomSlider, '150');
+  assert.equal(embeddedPresetSetup.zoomOutput, '150%');
+  assert.ok(Math.abs(embeddedPresetSetup.canvasCssWidth - 720) <= 2, 'Embedded profile zoom scales canvas CSS width');
+  assert.ok(Math.abs(embeddedPresetSetup.canvasCssHeight - 540) <= 2, 'Embedded profile zoom scales canvas CSS height');
+  assert.deepEqual(embeddedPresetSetup.chips.map(({ size }) => size), ['3', '9', '15', '27', '45']);
+  assert.deepEqual(embeddedPresetSetup.chips.map(({ name }) => name), ['極細', '細', '中', '太', '特大']);
+  assert.deepEqual(embeddedPresetSetup.chips.map(({ pressed }) => pressed), ['false', 'false', 'true', 'false', 'false']);
+  assert.equal(embeddedPresetSetup.editLocked, true, 'Embedded layer edit lock checkbox reflects profile');
+  assert.match(embeddedPresetSetup.strokeRule, /編集ロック/, 'Embedded locked active layer is reflected in the stroke rule');
+
+  await drawEmbedStroke(
+    { x: 200, y: 234 },
+    { x: 300, y: 234 },
+    20,
+    '#embed-feature-host #canvas',
+  );
+  const lockedEmbedRgba = await page.evaluate(() => {
+    const rgba = window.__embedFeatureStudio.exportRGBA();
+    const offset = (234 * 480 + 250) * 4;
+    return Array.from(rgba.slice(offset, offset + 4));
+  });
+  assert.deepEqual(lockedEmbedRgba, [255, 255, 255, 255], 'Embedded edit lock blocks the stroke');
+
+  const embeddedUnlockAndPreset = await page.evaluate(() => {
+    const shadow = document.getElementById('embed-feature-host').shadowRoot;
+    const row = shadow.querySelector('.layer-row.active');
+    row.querySelector('[data-layer-action="settings"]').click();
+    const dialog = shadow.getElementById('layer-settings-dialog');
+    shadow.getElementById('layer-settings-edit-lock').checked = false;
+    shadow.getElementById('layer-settings-save').click();
+    const brushChip = shadow.querySelectorAll('.preset-chip')[1];
+    brushChip.click();
+    return {
+      history: shadow.getElementById('history-label').textContent,
+      brushSize: shadow.getElementById('brush-size').value,
+      brushOutput: shadow.getElementById('brush-size-output').textContent,
+      editLocked: Boolean(shadow.querySelector('.layer-row.active .layer-edit-lock-badge')),
+      dialogOpen: dialog.open,
+      strokeRule: shadow.getElementById('stroke-rule').textContent,
+    };
+  });
+  assert.equal(embeddedUnlockAndPreset.editLocked, false);
+  assert.equal(embeddedUnlockAndPreset.dialogOpen, false, 'Embedded settings dialog closes after save');
+  assert.match(embeddedUnlockAndPreset.history, /編集ロックを解除/, 'Embedded edit-lock toggle enters UNDO history');
+  assert.equal(embeddedUnlockAndPreset.brushSize, '9', 'Embedded edited brush preset switches diameter');
+  assert.equal(embeddedUnlockAndPreset.brushOutput, '9 px');
+  assert.match(embeddedUnlockAndPreset.strokeRule, /#00AA00/, 'Embedded brush preset switches drawing color');
+
+  await drawEmbedStroke(
+    { x: 200, y: 234 },
+    { x: 300, y: 234 },
+    20,
+    '#embed-feature-host #canvas',
+  );
+  const unlockedEmbedRgba = await page.evaluate(() => {
+    const rgba = window.__embedFeatureStudio.exportRGBA();
+    const offset = (234 * 480 + 250) * 4;
+    return Array.from(rgba.slice(offset, offset + 4));
+  });
+  assert.deepEqual(unlockedEmbedRgba, [0, 170, 0, 255], 'Unlocked embedded layer paints with the selected preset color');
+
+  const eraserProfileInfo = await page.evaluate(() => {
+    const shadow = document.getElementById('embed-feature-host').shadowRoot;
+    shadow.getElementById('tool-eraser').click();
+    return {
+      chips: [...shadow.querySelectorAll('.preset-chip')].map((chip) => ({
+        tool: chip.dataset.presetTool,
+        size: chip.dataset.size,
+        color: chip.dataset.color,
+        name: chip.querySelector('.preset-name').textContent,
+      })),
+      eraserPressed: shadow.getElementById('tool-eraser').getAttribute('aria-pressed'),
+    };
+  });
+  assert.equal(eraserProfileInfo.eraserPressed, 'true');
+  assert.ok(eraserProfileInfo.chips.every((chip) => chip.tool === 'eraser'));
+  assert.deepEqual(eraserProfileInfo.chips.map(({ name }) => name), ['消細', '消中', '消大', '消太', '消特大']);
+  assert.deepEqual(eraserProfileInfo.chips.map(({ size }) => size), ['4', '12', '20', '36', '70']);
+  await page.evaluate(() => {
+    const shadow = document.getElementById('embed-feature-host').shadowRoot;
+    shadow.querySelectorAll('.preset-chip')[2].click();
+  });
+  assert.equal(
+    await page.evaluate(() => document.getElementById('embed-feature-host').shadowRoot.getElementById('brush-size').value),
+    '20',
+    'Embedded eraser preset switches diameter',
+  );
+
+  const embeddedPresetCleanup = await page.evaluate(() => {
+    window.__embedFeatureStudio.destroy();
+    const host = document.getElementById('embed-feature-host');
+    const children = host.shadowRoot.children.length;
+    const width = host.style.width;
+    host.remove();
+    return { children, width };
+  });
+  assert.equal(embeddedPresetCleanup.children, 0, 'Destroy clears the embedded preset-profile widget');
+  assert.equal(embeddedPresetCleanup.width, '', 'Destroy restores the embedded preset-profile host style');
+
+  /* ---------- Embedded layer offsets and layer-move profile plumbing ---------- */
+  const embeddedMoveSetup = await page.evaluate(async () => {
+    const { createCanvasStudio } = await import('./js/widget-api.js');
+    const host = document.createElement('div');
+    host.id = 'embed-move-host';
+    host.style.position = 'fixed';
+    host.style.left = '280px';
+    host.style.top = '48px';
+    host.style.zIndex = '30';
+    document.body.appendChild(host);
+
+    const studio = createCanvasStudio({
+      container: host,
+      imageSize: { width: 480, height: 360 },
+      widgetSize: { width: 800, height: 680 },
+      profile: {
+        layers: [
+          { name: '背景', fill: '#ffffff' },
+          { name: '赤', fill: '#ef4444', offsetX: 40, offsetY: -20 },
+        ],
+        activeLayer: 1,
+        palette: ['#ef4444'],
+        color: '#ef4444',
+        zoom: 150,
+        tool: 'layer-move',
+      },
+    });
+    window.__embedMoveStudio = studio;
+
+    const shadow = host.shadowRoot;
+    const links = [...shadow.querySelectorAll('link[rel="stylesheet"]')];
+    await Promise.all(links.map((link) => {
+      if (link.sheet) return Promise.resolve();
+      return new Promise((resolve) => {
+        link.addEventListener('load', resolve, { once: true });
+        link.addEventListener('error', resolve, { once: true });
+        setTimeout(resolve, 1000);
+      });
+    }));
+    await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 40)));
+
+    const rgba = studio.exportRGBA();
+    const rgbaPixel = (x, y) => Array.from(
+      rgba.slice((y * 480 + x) * 4, (y * 480 + x) * 4 + 4),
+    );
+    const jsonText = await studio.exportJSON();
+    const json = JSON.parse(jsonText);
+    const jsonLayer = json.layers[1];
+    const base64 = jsonLayer.binaryBase64Url.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    const rasterCanvas = document.createElement('canvas');
+    rasterCanvas.width = image.width;
+    rasterCanvas.height = image.height;
+    const rasterContext = rasterCanvas.getContext('2d');
+    rasterContext.drawImage(image, 0, 0);
+    const rasterData = rasterContext.getImageData(0, 0, image.width, image.height).data;
+    const rasterPixel = (x, y) => Array.from(
+      rasterData.slice((y * image.width + x) * 4, (y * image.width + x) * 4 + 4),
+    );
+    URL.revokeObjectURL(url);
+
+    return {
+      profile: studio.getProfile(),
+      modePressed: shadow.getElementById('layer-move-mode-btn').getAttribute('aria-pressed'),
+      strokeRule: shadow.getElementById('stroke-rule').textContent,
+      rgbaPixels: {
+        shiftedInside: rgbaPixel(100, 100),
+        shiftedLeftOutside: rgbaPixel(20, 100),
+        shiftedBottomOutside: rgbaPixel(460, 340),
+      },
+      jsonMetadata: {
+        width: json.width,
+        height: json.height,
+        layerCount: json.layerCount,
+        offsets: json.layers.map((layer) => ({
+          name: layer.name,
+          offsetX: layer.offsetX,
+          offsetY: layer.offsetY,
+        })),
+      },
+      jsonRasterPixels: {
+        redInside: rasterPixel(100, 100),
+        transparentOutside: rasterPixel(20, 100),
+      },
+    };
+  });
+
+  assert.deepEqual(
+    embeddedMoveSetup.profile.layers.map((layer) => ({
+      name: layer.name,
+      offsetX: layer.offsetX,
+      offsetY: layer.offsetY,
+    })),
+    [
+      { name: '背景', offsetX: 0, offsetY: 0 },
+      { name: '赤', offsetX: 40, offsetY: -20 },
+    ],
+    'Embedded profile offsets are normalized and exposed by getProfile',
+  );
+  assert.equal(embeddedMoveSetup.profile.tool, 'layer-move', 'Embedded profile layer-move mode is normalized');
+  assert.equal(embeddedMoveSetup.modePressed, 'true', 'Embedded layer-move button reflects profile tool');
+  assert.match(embeddedMoveSetup.strokeRule, /レイヤー移動モード/, 'Embedded stroke rule reflects layer-move mode');
+  assert.deepEqual(embeddedMoveSetup.rgbaPixels.shiftedInside, [239, 68, 68, 255], 'Offset paint layer moves within the composite');
+  assert.deepEqual(embeddedMoveSetup.rgbaPixels.shiftedLeftOutside, [255, 255, 255, 255], 'Offset paint layer no longer covers its old left region');
+  assert.deepEqual(embeddedMoveSetup.rgbaPixels.shiftedBottomOutside, [255, 255, 255, 255], 'Offset paint layer no longer covers its old bottom region');
+  assert.deepEqual(
+    embeddedMoveSetup.jsonMetadata.offsets,
+    [
+      { name: '背景', offsetX: 0, offsetY: 0 },
+      { name: '赤', offsetX: 40, offsetY: -20 },
+    ],
+    'JSON export reports layer offsets',
+  );
+  assert.deepEqual(embeddedMoveSetup.jsonRasterPixels.redInside, [239, 68, 68, 255], 'JSON layer raster is aligned to document coordinates');
+  assert.equal(embeddedMoveSetup.jsonRasterPixels.transparentOutside[3], 0, 'JSON aligned raster remains transparent outside the moved paint');
+
+  const embeddedMoveArrows = await page.evaluate(() => {
+    const shadow = document.getElementById('embed-move-host').shadowRoot;
+    const studioRoot = shadow.querySelector('.studio-root') ?? shadow.host;
+    studioRoot.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    studioRoot.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', shiftKey: true, bubbles: true }));
+    return {
+      profile: window.__embedMoveStudio.getProfile(),
+      history: shadow.getElementById('history-label').textContent,
+      modePressed: shadow.getElementById('layer-move-mode-btn').getAttribute('aria-pressed'),
+    };
+  });
+  assert.deepEqual(
+    embeddedMoveArrows.profile.layers.map(({ offsetX, offsetY }) => ({ offsetX, offsetY })),
+    [{ offsetX: 0, offsetY: 0 }, { offsetX: 41, offsetY: -10 }],
+    'Embedded arrow keys translate the active layer offset (1px and Shift 10px)',
+  );
+  assert.match(embeddedMoveArrows.history, /レイヤーを移動: 赤/, 'Embedded arrow movement enters UNDO history');
+  assert.equal(embeddedMoveArrows.modePressed, 'true', 'Arrow movement keeps layer-move mode active');
+
+  await page.evaluate(() => {
+    const shadow = document.getElementById('embed-move-host').shadowRoot;
+    for (const windowElement of shadow.querySelectorAll('.floating-window')) {
+      windowElement.style.visibility = 'hidden';
+    }
+  });
+  try {
+    await drawEmbedStroke(
+      { x: 200, y: 234 },
+      { x: 260, y: 234 },
+      12,
+      '#embed-move-host #canvas',
+    );
+  } finally {
+    await page.evaluate(() => {
+      const shadow = document.getElementById('embed-move-host').shadowRoot;
+      for (const windowElement of shadow.querySelectorAll('.floating-window')) {
+        windowElement.style.visibility = '';
+      }
+    });
+  }
+
+  const embeddedMoveDrag = await page.evaluate(() => {
+    const shadow = document.getElementById('embed-move-host').shadowRoot;
+    const studio = window.__embedMoveStudio;
+    const rgba = studio.exportRGBA();
+    const rgbaPixel = (x, y) => Array.from(
+      rgba.slice((y * 480 + x) * 4, (y * 480 + x) * 4 + 4),
+    );
+    return {
+      profile: studio.getProfile(),
+      history: shadow.getElementById('history-label').textContent,
+      pixels: {
+        shiftedInside: rgbaPixel(150, 100),
+        shiftedLeftOutside: rgbaPixel(60, 100),
+        shiftedBottomStillInside: rgbaPixel(460, 340),
+      },
+    };
+  });
+  assert.deepEqual(
+    embeddedMoveDrag.profile.layers.map(({ offsetX, offsetY }) => ({ offsetX, offsetY })),
+    [{ offsetX: 0, offsetY: 0 }, { offsetX: 101, offsetY: -10 }],
+    'Embedded pointer drag translates the active layer offset',
+  );
+  assert.match(embeddedMoveDrag.history, /レイヤーを移動: 赤/, 'Embedded drag enters UNDO history');
+  assert.deepEqual(embeddedMoveDrag.pixels.shiftedInside, [239, 68, 68, 255], 'Dragged embedded layer covers its new position');
+  assert.deepEqual(embeddedMoveDrag.pixels.shiftedLeftOutside, [255, 255, 255, 255], 'Dragged embedded layer vacates its old left position');
+  assert.deepEqual(embeddedMoveDrag.pixels.shiftedBottomStillInside, [239, 68, 68, 255], 'Dragged embedded layer remains visible near the bottom');
+
+  const embeddedMoveHistory = await page.evaluate(() => {
+    const shadow = document.getElementById('embed-move-host').shadowRoot;
+    const undo = shadow.getElementById('undo-btn');
+    for (let step = 0; step < 3; step += 1) undo.click();
+    const afterUndo = window.__embedMoveStudio.getProfile();
+    const undoDisabled = undo.disabled;
+    shadow.getElementById('redo-btn').click();
+    const afterRedo = window.__embedMoveStudio.getProfile();
+    return {
+      afterUndo,
+      afterRedo,
+      undoDisabled,
+      history: shadow.getElementById('history-label').textContent,
+    };
+  });
+  assert.deepEqual(
+    embeddedMoveHistory.afterUndo.layers.map(({ offsetX, offsetY }) => ({ offsetX, offsetY })),
+    [{ offsetX: 0, offsetY: 0 }, { offsetX: 40, offsetY: -20 }],
+    'Undo reverses embedded drag and arrow movement commands',
+  );
+  assert.equal(embeddedMoveHistory.undoDisabled, true, 'Undo exhausts the three embedded movement commands');
+  assert.deepEqual(
+    embeddedMoveHistory.afterRedo.layers.map(({ offsetX, offsetY }) => ({ offsetX, offsetY })),
+    [{ offsetX: 0, offsetY: 0 }, { offsetX: 41, offsetY: -20 }],
+    'Redo reapplies the latest embedded arrow command',
+  );
+  assert.match(embeddedMoveHistory.history, /レイヤーを移動: 赤/, 'Redo restores embedded movement history label');
+
+  const embeddedMoveCleanup = await page.evaluate(() => {
+    window.__embedMoveStudio.destroy();
+    const host = document.getElementById('embed-move-host');
+    const children = host.shadowRoot.children.length;
+    host.remove();
+    return { children };
+  });
+  assert.equal(embeddedMoveCleanup.children, 0, 'Destroy clears the embedded layer-move widget');
+
+  const invalidOffsetErrors = await page.evaluate(async () => {
+    const { createCanvasStudio } = await import('./js/widget-api.js');
+    const host = document.createElement('div');
+    host.id = 'embed-invalid-offset-host';
+    document.body.appendChild(host);
+    const errors = [];
+    for (const extra of [{ offsetX: 480 }, { offsetY: -360 }, { offsetX: 1.5 }]) {
+      try {
+        const studio = createCanvasStudio({
+          container: host,
+          imageSize: { width: 480, height: 360 },
+          profile: {
+            layers: [{ name: 'bad', fill: '#ffffff', ...extra }],
+          },
+        });
+        studio.destroy();
+        errors.push('accepted');
+      } catch (error) {
+        errors.push(error.message);
+      }
+    }
+    host.remove();
+    return errors;
+  });
+  assert.match(invalidOffsetErrors[0], /offsetX must be an integer between -479 and 479/, 'Out-of-range offsetX is rejected');
+  assert.match(invalidOffsetErrors[1], /offsetY must be an integer between -359 and 359/, 'Out-of-range offsetY is rejected');
+  assert.match(invalidOffsetErrors[2], /offsetX must be an integer/, 'Fractional offsetX is rejected');
+
+  /* ---------- OPFS image and edit-history persistence ---------- */
+  await clearOpfsWorkspace();
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await page.evaluate(() => window.__canvasStudio.storageReady);
+  await page.waitForTimeout(80);
+
+  await page.locator('#color-picker').evaluate((element) => {
+    element.value = '#ef4444';
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await page.waitForTimeout(60);
+  await setBrush(24);
+  await drawStroke({ x: 180, y: 512 }, { x: 844, y: 512 }, 18);
+  assert.deepEqual(await pixel(512, 512), [239, 68, 68, 255], 'Red stroke exists before OPFS persistence');
+
+  await page.locator('#add-layer-btn').click();
+  await page.waitForTimeout(100);
+  assert.deepEqual(await layerNames(), ['レイヤー 1', '背景'], 'Added layer exists before OPFS persistence');
+
+  await page.locator('#color-picker').evaluate((element) => {
+    element.value = '#3b82f6';
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await page.waitForTimeout(60);
+  await drawStroke({ x: 180, y: 512 }, { x: 844, y: 512 }, 18);
+  assert.deepEqual(await pixel(512, 512), [59, 130, 246, 255], 'Blue stroke exists before OPFS persistence');
+  assert.match(await page.locator('#history-label').textContent(), /ストローク/, 'Latest edit label is visible before OPFS persistence');
+
+  await page.evaluate(() => window.__canvasStudio.flushStorage());
+
+  const persistedFiles = await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const studio = await root.getDirectoryHandle('canvas-studio');
+    const top = [];
+    for await (const [name, handle] of studio.entries()) top.push({ name, kind: handle.kind });
+
+    const imagesDir = await studio.getDirectoryHandle('images');
+    const tabImagesDir = await imagesDir.getDirectoryHandle('tab-1');
+    const imageFiles = [];
+    for await (const [name] of tabImagesDir.entries()) imageFiles.push(name);
+
+    const historyDir = await studio.getDirectoryHandle('history');
+    const historyFiles = [];
+    for await (const [name] of historyDir.entries()) historyFiles.push(name);
+
+    const manifestFile = await (await studio.getFileHandle('workspace.json')).getFile();
+    const manifest = JSON.parse(await manifestFile.text());
+    const historyFile = await (await historyDir.getFileHandle('tab-1.json')).getFile();
+    const history = JSON.parse(await historyFile.text());
+    const settingsFile = await (await studio.getFileHandle('settings.json')).getFile();
+    const settings = JSON.parse(await settingsFile.text());
+
+    return { top, imageFiles, historyFiles, manifest, history, settings };
+  });
+
+  assert.deepEqual(
+    persistedFiles.top.map((entry) => entry.name).sort(),
+    ['history', 'images', 'settings.json', 'workspace.json'],
+    'OPFS persistence uses the dedicated canvas-studio directory with images/history/settings/manifest',
+  );
+  assert.equal(persistedFiles.manifest.version, 1, 'Workspace manifest records its format version');
+  assert.equal(persistedFiles.manifest.activeTabId, 'tab-1', 'Workspace manifest records the active tab');
+  assert.deepEqual(persistedFiles.manifest.tabs, [{ id: 'tab-1', title: '画像 1' }], 'Workspace manifest records tab metadata');
+  assert.ok(persistedFiles.imageFiles.includes('composite.png'), 'OPFS images directory stores the composite canvas image');
+  assert.ok(persistedFiles.imageFiles.some((name) => /^r\d+\.png$/.test(name)), 'OPFS images directory stores layer raster PNGs');
+  assert.ok(persistedFiles.historyFiles.includes('tab-1.json'), 'OPFS history directory stores tab edit history');
+  assert.equal(persistedFiles.settings?.format, 'canvas-studio-settings', 'OPFS settings JSON records its format');
+  assert.equal(persistedFiles.settings?.version, 1, 'OPFS settings JSON records its format version');
+  assert.equal(persistedFiles.settings?.settings?.zoom, 100, 'OPFS settings JSON stores the initial view zoom');
+  assert.deepEqual(
+    persistedFiles.settings?.settings?.newCanvasPresetLayers?.map((layer) => layer.name),
+    ['背景'],
+    'OPFS settings JSON stores the current new-canvas layer preset',
+  );
+  assert.equal(persistedFiles.history.version, 1, 'Persisted history JSON records its format version');
+  assert.equal(persistedFiles.history.tabId, 'tab-1', 'Persisted history JSON records tab identity');
+  assert.equal(persistedFiles.history.width, 1024, 'Persisted history records canvas width');
+  assert.equal(persistedFiles.history.height, 1024, 'Persisted history records canvas height');
+  assert.equal(persistedFiles.history.historyIndex, 3, 'Persisted history records the current UNDO position');
+  assert.equal(persistedFiles.history.states.length, 4, 'Persisted timeline stores initial, stroke, add-layer and blue-stroke states');
+  assert.equal(persistedFiles.history.commands.length, 3, 'Persisted history labels align with timeline transitions');
+  assert.match(persistedFiles.history.commands[2].label, /ストローク/, 'Persisted history stores the latest stroke label');
+  assert.match(persistedFiles.history.commands[1].label, /レイヤー/, 'Persisted history stores the add-layer label');
+
+  // Reload without clearing OPFS: image pixels, layers, labels, and undo/redo stacks restore.
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await page.evaluate(() => window.__canvasStudio.storageReady);
+  await page.waitForTimeout(120);
+
+  assert.deepEqual(await layerNames(), ['レイヤー 1', '背景'], 'Reload restores persisted layer stack');
+  assert.deepEqual(await pixel(512, 512), [59, 130, 246, 255], 'Reload restores persisted blue stroke pixels');
+  assert.match(await page.locator('#history-label').textContent(), /ストローク/, 'Reload restores the latest edit history label');
+  assert.match(
+    await page.locator('#toast').textContent(),
+    /OPFSから画像と編集履歴を復元しました/,
+    'Reload reports OPFS image and history restoration',
+  );
+  assert.equal(
+    await page.locator('#toast').evaluate((element) => element.classList.contains('show')),
+    true,
+    'OPFS restoration toast is visible after reload',
+  );
+
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(120);
+  assert.deepEqual(await layerNames(), ['レイヤー 1', '背景'], 'Reloaded undo keeps the added layer while removing the blue stroke');
+  assert.deepEqual(await pixel(512, 512), [239, 68, 68, 255], 'Reloaded undo reveals the earlier red stroke');
+
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(120);
+  assert.deepEqual(await layerNames(), ['背景'], 'Reloaded second undo removes the added layer');
+  assert.deepEqual(await pixel(512, 512), [239, 68, 68, 255], 'Reloaded second undo preserves the red stroke');
+
+  await page.locator('#redo-btn').click();
+  await page.waitForTimeout(120);
+  assert.deepEqual(await layerNames(), ['レイヤー 1', '背景'], 'Reloaded first redo restores the added layer');
+  assert.deepEqual(await pixel(512, 512), [239, 68, 68, 255], 'Reloaded first redo keeps the red stroke');
+
+  await page.locator('#redo-btn').click();
+  await page.waitForTimeout(120);
+  assert.deepEqual(await layerNames(), ['レイヤー 1', '背景'], 'Reloaded second redo restores the layer stack');
+  assert.deepEqual(await pixel(512, 512), [59, 130, 246, 255], 'Reloaded second redo restores the blue stroke pixels');
+  assert.match(await page.locator('#history-label').textContent(), /ストローク/, 'Reloaded redo restores the latest history label');
+
+  // Add a second tab, persist both tabs, reload, and restore the inactive tab
+  // (including decoding its full persisted timeline before UNDO).
+  await page.locator('#tab-add-btn').click();
+  await page.waitForTimeout(180);
+  assert.equal(await page.locator('.tab-item').count(), 2, 'Second tab exists before multi-tab persistence');
+  assert.equal(
+    await page.locator('.tab-item.active .tab-select').textContent(),
+    '画像 2',
+    'Second tab is active before multi-tab persistence',
+  );
+
+  await page.locator('#color-picker').evaluate((element) => {
+    element.value = '#22c55e';
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await page.waitForTimeout(60);
+  await drawStroke({ x: 180, y: 512 }, { x: 844, y: 512 }, 18);
+  assert.deepEqual(await pixel(512, 512), [34, 197, 94, 255], 'Second tab has a green stroke before persistence');
+  await page.evaluate(() => window.__canvasStudio.flushStorage());
+
+  const multiTabManifest = await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const studio = await root.getDirectoryHandle('canvas-studio');
+    const manifestFile = await (await studio.getFileHandle('workspace.json')).getFile();
+    const manifest = JSON.parse(await manifestFile.text());
+    const historyDir = await studio.getDirectoryHandle('history');
+    const historyFiles = [];
+    for await (const [name] of historyDir.entries()) historyFiles.push(name);
+    const imagesDir = await studio.getDirectoryHandle('images');
+    const imageDirs = [];
+    for await (const [name] of imagesDir.entries()) imageDirs.push(name);
+    return { manifest, historyFiles, imageDirs };
+  });
+  assert.equal(multiTabManifest.manifest.activeTabId, 'tab-2', 'Persisted manifest records the second tab as active');
+  assert.equal(multiTabManifest.manifest.tabs.length, 2, 'Persisted manifest stores both tabs');
+  assert.deepEqual(
+    multiTabManifest.historyFiles.sort(),
+    ['tab-1.json', 'tab-2.json'],
+    'OPFS history directory stores each tab edit history separately',
+  );
+  assert.deepEqual(
+    multiTabManifest.imageDirs.sort(),
+    ['tab-1', 'tab-2'],
+    'OPFS images directory stores per-tab raster directories',
+  );
+
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await page.evaluate(() => window.__canvasStudio.storageReady);
+  await page.waitForTimeout(140);
+
+  assert.equal(await page.locator('.tab-item').count(), 2, 'Reload restores both persisted tabs');
+  assert.equal(
+    await page.locator('.tab-item.active .tab-select').textContent(),
+    '画像 2',
+    'Reload restores the persisted active tab',
+  );
+  assert.deepEqual(await pixel(512, 512), [34, 197, 94, 255], 'Reload restores the active second tab image');
+
+  await page.locator('.tab-item').nth(0).locator('.tab-select').click();
+  await page.waitForTimeout(320);
+  assert.equal(
+    await page.locator('.tab-item.active .tab-select').textContent(),
+    '画像 1',
+    'Selecting the restored inactive tab activates it',
+  );
+  assert.deepEqual(await layerNames(), ['レイヤー 1', '背景'], 'Restored inactive tab keeps its layer stack');
+  assert.deepEqual(await pixel(512, 512), [59, 130, 246, 255], 'Restored inactive tab keeps its blue stroke pixels');
+
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(150);
+  assert.deepEqual(await pixel(512, 512), [239, 68, 68, 255], 'UNDO on a restored inactive tab reveals its earlier red stroke');
+  assert.equal(await page.locator('.tab-item').count(), 2, 'Undo preserves the second persisted tab');
+
+  /* ---------- OPFS settings and preset persistence ---------- */
+  await page.locator('#color-picker').evaluate((element) => {
+    element.value = '#112233';
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await page.waitForTimeout(60);
+  await page.locator('#add-color-btn').click();
+  await page.waitForTimeout(80);
+  assert.equal(
+    await page.locator('.color-swatch[data-color="#112233"]').count(),
+    1,
+    'Custom palette color exists before settings persistence',
+  );
+
+  await page.locator('#tone-custom-open').click();
+  await page.waitForTimeout(80);
+  await setToneField('#tone-custom-name', '保存ドット');
+  await setToneField('#tone-custom-dot-size', '6');
+  await setToneField('#tone-custom-spacing', '10');
+  await setToneField('#tone-custom-gradient-start', '100');
+  await setToneField('#tone-custom-gradient-end', '0');
+  await setToneField('#tone-custom-gradient-angle', '0');
+  await page.locator('#tone-custom-add').click();
+  await page.waitForTimeout(100);
+  assert.match(
+    await page.locator('.tone-swatch-custom').last().textContent(),
+    /保存ドット/,
+    'Custom tone exists before settings persistence',
+  );
+
+  await page.locator('#tool-brush').click();
+  await page.waitForTimeout(60);
+  await page.locator('#preset-edit-btn').click();
+  await page.waitForTimeout(80);
+  const persistedBrushRow = page.locator('#preset-setting-list .preset-setting-row[data-preset-index="0"]');
+  await persistedBrushRow.locator('.preset-setting-name').fill('保存線');
+  await setRange('#preset-setting-list .preset-setting-row[data-preset-index="0"] .preset-setting-size', 40);
+  await setColorInput('#preset-setting-list .preset-setting-row[data-preset-index="0"]', '.preset-setting-color', '#ef4444');
+  await page.locator('#preset-save').click();
+  await page.waitForTimeout(100);
+  assert.equal(
+    await page.locator('#preset-dialog').evaluate((element) => element.open),
+    false,
+    'Edited brush preset saves before OPFS persistence',
+  );
+
+  await setRange('#brush-size', 36);
+  await setRange('#zoom-slider', 200);
+  await setRange('#color-boundary', 40);
+  await setRange('#selection-rotation', -45);
+  await page.evaluate(() => window.__canvasStudio.flushStorage());
+
+  const persistedSettings = await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const studio = await root.getDirectoryHandle('canvas-studio');
+    const settingsFile = await (await studio.getFileHandle('settings.json')).getFile();
+    return JSON.parse(await settingsFile.text());
+  });
+  assert.equal(persistedSettings.format, 'canvas-studio-settings', 'OPFS settings record format');
+  assert.equal(persistedSettings.version, 1, 'OPFS settings record version');
+  const settings = persistedSettings.settings;
+  assert.ok(
+    settings.palette.colors.some((color) => color.value === '#112233' && color.removable === true),
+    'OPFS settings store custom palette color and removability',
+  );
+  assert.equal(settings.palette.selectedColor, '#112233', 'OPFS settings store selected palette color');
+  assert.deepEqual(settings.customTones, [{
+    name: '保存ドット',
+    dotSize: 6,
+    spacing: 10,
+    gradientStart: 100,
+    gradientEnd: 0,
+    gradientAngle: 0,
+  }], 'OPFS settings store user-defined dot tones');
+  assert.deepEqual(settings.brushPresets[0], {
+    name: '保存線',
+    size: 40,
+    color: '#ef4444',
+  }, 'OPFS settings store edited brush presets');
+  assert.equal(settings.eraserPresets.length, 5, 'OPFS settings store eraser presets');
+  assert.equal(settings.brushSize, 36, 'OPFS settings store brush diameter');
+  assert.equal(settings.currentTool, 'brush', 'OPFS settings store the selected tool');
+  assert.equal(settings.zoom, 200, 'OPFS settings store view zoom');
+  assert.equal(settings.colorBoundary, 40, 'OPFS settings store color-selection boundary');
+  assert.equal(settings.selectionRotationAngle, -45, 'OPFS settings store selection rotation angle');
+  assert.equal(settings.toneSelected, true, 'OPFS settings store tone selection');
+  assert.equal(settings.tone.pattern, 'custom', 'OPFS settings store the selected custom tone');
+  assert.equal(settings.tone.custom.name, '保存ドット', 'OPFS settings store the tone custom model');
+  assert.deepEqual(
+    settings.newCanvasPresetLayers.map((layer) => layer.name),
+    ['背景'],
+    'OPFS settings store new-canvas layer presets',
+  );
+
+  // Reload without clearing OPFS: palette, presets, tones, zoom, boundary and
+  // rotation settings restore along with the workspace.
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await page.evaluate(() => window.__canvasStudio.storageReady);
+  await page.waitForTimeout(140);
+
+  assert.equal(await page.locator('.tab-item').count(), 2, 'Settings reload preserves persisted tabs');
+  assert.equal(
+    await page.locator('.tab-item.active .tab-select').textContent(),
+    '画像 1',
+    'Settings reload preserves the active tab',
+  );
+  assert.deepEqual(await layerNames(), ['レイヤー 1', '背景'], 'Settings reload preserves layers');
+  assert.deepEqual(await pixel(512, 512), [239, 68, 68, 255], 'Settings reload preserves pixels');
+  assert.equal(
+    await page.locator('.color-swatch[data-color="#112233"]').count(),
+    1,
+    'Reload restores the custom palette color',
+  );
+  assert.equal(await page.locator('#brush-size').inputValue(), '36', 'Reload restores brush diameter');
+  assert.equal(await page.locator('#zoom-slider').inputValue(), '200', 'Reload restores view zoom');
+  assert.equal(await page.locator('#zoom-output').textContent(), '200%', 'Reload restores zoom output');
+  assert.equal(await page.locator('#color-boundary-output').textContent(), '40段階', 'Reload restores color boundary');
+  assert.equal(await page.locator('#selection-rotation-output').textContent(), '-45°', 'Reload restores selection rotation angle');
+  assert.match(
+    await page.locator('.tone-swatch-custom.selected .tone-swatch-label').textContent(),
+    /保存ドット/,
+    'Reload restores and selects the custom tone',
+  );
+  assert.equal(
+    await page.locator('#size-presets .preset-chip[data-preset-index="0"]').getAttribute('data-size'),
+    '40',
+    'Reload restores the edited brush preset diameter',
+  );
+  assert.equal(
+    await page.locator('#size-presets .preset-chip[data-preset-index="0"]').getAttribute('data-color'),
+    '#ef4444',
+    'Reload restores the edited brush preset color',
+  );
+  assert.equal(
+    await page.locator('#size-presets .preset-chip[data-preset-index="0"] .preset-name').textContent(),
+    '保存線',
+    'Reload restores the edited brush preset name',
+  );
+
+  /* ---------- Backup file download / upload ---------- */
+  const backupDownloadPromise = page.waitForEvent('download');
+  await page.locator('#backup-download-btn').click();
+  const backupDownload = await backupDownloadPromise;
+  assert.equal(backupDownload.suggestedFilename(), 'canvas-studio-backup.json', 'Backup download filename');
+  const backupPath = await backupDownload.path();
+  const backupJson = JSON.parse(fs.readFileSync(backupPath, 'utf8'));
+
+  assert.equal(backupJson.format, 'canvas-studio-backup', 'Backup JSON format');
+  assert.equal(backupJson.version, 1, 'Backup JSON version');
+  assert.ok(typeof backupJson.exportedAt === 'string' && backupJson.exportedAt.length > 0, 'Backup records export time');
+  assert.ok(
+    backupJson.settings.palette.colors.some((color) => color.value === '#112233'),
+    'Backup includes saved palette settings',
+  );
+  assert.equal(backupJson.settings.customTones[0].name, '保存ドット', 'Backup includes custom tones');
+  assert.deepEqual(backupJson.settings.brushPresets[0], {
+    name: '保存線',
+    size: 40,
+    color: '#ef4444',
+  }, 'Backup includes brush presets');
+  assert.equal(backupJson.settings.zoom, 200, 'Backup includes view zoom');
+  assert.equal(backupJson.settings.selectionRotationAngle, -45, 'Backup includes selection rotation angle');
+  assert.deepEqual(
+    backupJson.workspace.manifest.tabs.map((entry) => entry.id).sort(),
+    ['tab-1', 'tab-2'],
+    'Backup includes the complete tab manifest',
+  );
+  assert.equal(backupJson.workspace.manifest.activeTabId, 'tab-1', 'Backup manifest keeps the active tab');
+  assert.deepEqual(
+    backupJson.workspace.histories.map((entry) => entry.tabId).sort(),
+    ['tab-1', 'tab-2'],
+    'Backup includes per-tab histories',
+  );
+  assert.equal(backupJson.workspace.composites.length, 2, 'Backup includes both composite PNGs');
+  assert.ok(
+    backupJson.workspace.images.some((entry) => entry.tabId === 'tab-1'),
+    'Backup includes tab-1 layer raster PNGs',
+  );
+  for (const image of [...backupJson.workspace.images, ...backupJson.workspace.composites]) {
+    const decoded = Buffer.from(image.base64, 'base64');
+    assert.equal(
+      decoded.subarray(0, 8).toString('hex'),
+      '89504e470d0a1a0a',
+      `Backup PNG ${image.tabId}/${image.key ?? 'composite'} has the PNG signature`,
+    );
+  }
+
+  // Mutate settings and tabs after downloading, then restore the backup.
+  await page.locator('#color-picker').evaluate((element) => {
+    element.value = '#abcdef';
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await page.waitForTimeout(60);
+  await page.locator('#add-color-btn').click();
+  await page.waitForTimeout(80);
+  await page.locator('#tab-add-btn').click();
+  await page.waitForTimeout(220);
+  assert.equal(await page.locator('.tab-item').count(), 3, 'A third tab exists after backup download');
+  await page.evaluate(() => window.__canvasStudio.flushStorage());
+
+  await page.locator('#backup-file-input').setInputFiles(backupPath);
+  await page.waitForFunction(
+    () => document.getElementById('toast').textContent.includes('バックアップを読み込みました'),
+    undefined,
+    { timeout: 5000 },
+  );
+  await page.waitForTimeout(120);
+
+  assert.equal(await page.locator('.tab-item').count(), 2, 'Backup upload removes the post-backup third tab');
+  assert.equal(
+    await page.locator('.tab-item.active .tab-select').textContent(),
+    '画像 1',
+    'Backup upload restores the active tab',
+  );
+  assert.deepEqual(await layerNames(), ['レイヤー 1', '背景'], 'Backup upload restores the layer stack');
+  assert.deepEqual(await pixel(512, 512), [239, 68, 68, 255], 'Backup upload restores the red stroke pixels');
+  assert.equal(
+    await page.locator('.color-swatch[data-color="#abcdef"]').count(),
+    0,
+    'Backup upload removes the post-backup palette color',
+  );
+  assert.equal(
+    await page.locator('.color-swatch[data-color="#112233"]').count(),
+    1,
+    'Backup upload restores the backed-up palette color',
+  );
+  assert.equal(await page.locator('#brush-size').inputValue(), '36', 'Backup upload restores brush diameter');
+  assert.equal(await page.locator('#zoom-slider').inputValue(), '200', 'Backup upload restores view zoom');
+  assert.equal(
+    await page.locator('#size-presets .preset-chip[data-preset-index="0"] .preset-name').textContent(),
+    '保存線',
+    'Backup upload restores brush preset edits',
+  );
+  assert.match(
+    await page.locator('.tone-swatch-custom').first().textContent(),
+    /保存ドット/,
+    'Backup upload restores custom tones',
+  );
+
+  // Invalid backup JSON is rejected without overwriting the current workspace.
+  await page.locator('#backup-file-input').setInputFiles({
+    name: 'invalid-backup.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from('{"format":"canvas-studio-backup","version":1,"settings":{},"workspace":{}}'),
+  });
+  await page.waitForFunction(
+    () => document.getElementById('toast').textContent.includes('バックアップの設定情報が不正です'),
+    undefined,
+    { timeout: 5000 },
+  );
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator('.tab-item').count(), 2, 'Invalid backup leaves the restored tabs intact');
+  assert.equal(
+    await page.locator('.tab-item.active .tab-select').textContent(),
+    '画像 1',
+    'Invalid backup leaves the active tab intact',
+  );
+  assert.deepEqual(await pixel(512, 512), [239, 68, 68, 255], 'Invalid backup leaves the restored pixels intact');
+  assert.equal(await page.locator('#zoom-slider').inputValue(), '200', 'Invalid backup leaves settings intact');
+
+  /* ---------- Offline mode via service-worker cache ---------- */
+  await page.evaluate(async () => {
+    await window.__canvasStudio.flushStorage();
+    await window.__canvasStudio.offlineReady;
+  });
+  assert.equal(
+    await page.locator('#offline-pill').evaluate((element) => element.hidden),
+    true,
+    'Offline indicator stays hidden while online',
+  );
+
+  await context.setOffline(true);
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await page.evaluate(() => window.__canvasStudio.storageReady);
+  await page.waitForTimeout(120);
+
+  assert.equal(
+    await page.locator('#offline-pill').evaluate((element) => element.hidden),
+    false,
+    'Offline indicator becomes visible after an offline reload',
+  );
+  assert.equal(
+    await page.locator('#offline-pill').textContent(),
+    'オフライン動作中',
+    'Offline indicator reports cached operation',
+  );
+  assert.deepEqual(await layerNames(), ['レイヤー 1', '背景'], 'Offline reload restores the persisted layer stack from OPFS');
+  assert.deepEqual(await pixel(512, 512), [239, 68, 68, 255], 'Offline reload restores persisted pixels');
+  assert.equal(await page.locator('#brush-size').inputValue(), '36', 'Offline reload restores brush settings');
+  assert.equal(await page.locator('#zoom-slider').inputValue(), '200', 'Offline reload restores view zoom settings');
+  assert.equal(
+    await page.locator('.color-swatch[data-color="#112233"]').count(),
+    1,
+    'Offline reload restores custom palette settings',
+  );
+  assert.match(
+    await page.locator('.tone-swatch-custom').first().textContent(),
+    /保存ドット/,
+    'Offline reload restores custom tone settings',
+  );
+
+  await page.locator('#zoom-reset-btn').click();
+  await page.waitForTimeout(100);
+  await page.locator('#color-picker').evaluate((element) => {
+    element.value = '#22c55e';
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await page.waitForTimeout(60);
+  await setBrush(24);
+  await drawStroke({ x: 180, y: 512 }, { x: 844, y: 512 }, 18);
+  assert.deepEqual(await pixel(512, 512), [34, 197, 94, 255], 'Drawing works while offline');
+
+  await page.locator('#undo-btn').click();
+  await page.waitForTimeout(120);
+  assert.deepEqual(await pixel(512, 512), [239, 68, 68, 255], 'UNDO works while offline');
+
+  const offlinePngDownload = page.waitForEvent('download');
+  await page.locator('#export-btn').click();
+  const offlineDownload = await offlinePngDownload;
+  assert.equal(offlineDownload.suggestedFilename(), 'oekaki-1024x1024.png', 'PNG export works while offline');
+
+  await context.setOffline(false);
 
   assert.deepEqual(consoleErrors, [], 'No console errors');
   console.log('ALL TESTS PASSED');

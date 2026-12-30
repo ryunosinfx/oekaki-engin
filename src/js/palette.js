@@ -36,6 +36,35 @@ export class ColorPalette {
   }
 
   /**
+   * Replace the palette entries and selected color from a persisted settings
+   * snapshot. Custom entries keep their removable flag; built-in entries remain
+   * protected by the stored flag.
+   * @param {{colors?: Array<{value: string, name?: string, removable?: boolean}>, selectedColor?: string}} snapshot
+   */
+  setSnapshot(snapshot = {}) {
+    this.colors = [];
+    for (const entry of Array.isArray(snapshot.colors) ? snapshot.colors : []) {
+      const rawValue = typeof entry === 'string' ? entry : entry?.value;
+      const value = normalizeHexColor(rawValue, '');
+      if (!value) continue;
+      if (this.hasColor(value)) continue;
+      const name = typeof entry === 'object' && entry?.name
+        ? String(entry.name)
+        : value.toUpperCase();
+      this.colors.push({ value, name, removable: Boolean(entry?.removable) });
+    }
+    if (this.colors.length === 0) {
+      for (const entry of DEFAULT_PALETTE) {
+        this.colors.push({ value: entry.value, name: entry.name, removable: false });
+      }
+    }
+    this.selectedColor = normalizeHexColor(
+      snapshot.selectedColor,
+      this.colors[0]?.value ?? '#000000',
+    );
+  }
+
+  /**
    * Select any normalized color. Colors do not have to belong to the palette.
    * @param {string} value
    * @returns {string} The normalized selected color.

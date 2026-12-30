@@ -9,6 +9,7 @@
 import {
   DEFAULT_BRUSH_SIZE,
   DEFAULT_COLOR_BOUNDARY,
+  DEFAULT_LAYER_FIXED_COLOR,
   LAYER_BLEND_MODES,
   MAX_BRUSH_SIZE,
   MIN_BRUSH_SIZE,
@@ -16,6 +17,18 @@ import {
   validateCanvasSize,
 } from './config.js';
 import { ColorPalette } from './palette.js';
+import {
+  DEFAULT_CUSTOM_TONE,
+  DEFAULT_TONE,
+  TONE_CUSTOM_PATTERN,
+  TONE_PATTERN_TYPES,
+  createTonePreviewCanvas,
+  normalizeCustomTone,
+  normalizeTone,
+  renderTonePreviewCanvas,
+  tonePatternLabel,
+  toneSummaryLabel,
+} from './tone.js';
 import { LayerManager } from './layers.js';
 import {
   clampColorBoundary,
@@ -29,6 +42,18 @@ import {
 import {
   clampEditingRotation,
 } from './view-rotation.js';
+import { MAX_ZOOM, MIN_ZOOM, ZOOM_STEP, ZoomViewport } from './zoom.js';
+import { blobToDataUrl, dataUrlToBlob } from './encoding.js';
+import { normalizeSettings } from './settings.js';
+import {
+  clonePresets,
+  defaultBrushPresets,
+  defaultEraserPresets,
+  findActivePresetIndex,
+  normalizeBrushPresets,
+  normalizeEraserPresets,
+  normalizePresetList,
+} from './presets.js';
 import {
   DEFAULT_TEXT_STYLE,
   MAX_TEXT_CONTENT_LENGTH,
@@ -65,6 +90,65 @@ const TRASH_SVG = `
     <path d="M14 11v5"/>
   </svg>`;
 
+const SETTINGS_SVG = `
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M4 7h9"/>
+    <circle cx="16" cy="7" r="3"/>
+    <path d="M4 17h9"/>
+    <circle cx="16" cy="17" r="3"/>
+  </svg>`;
+
+function sameCustomTone(left, right) {
+  return left.name === right.name
+    && left.dotSize === right.dotSize
+    && left.spacing === right.spacing
+    && left.gradientStart === right.gradientStart
+    && left.gradientEnd === right.gradientEnd
+    && left.gradientAngle === right.gradientAngle;
+}
+
+function customToneRuleSummary(custom) {
+  return `${custom.name} (ドット ${custom.dotSize}px / 間隔 ${custom.spacing}px / `
+    + `グラデーション ${custom.gradientStart}%→${custom.gradientEnd}%・${custom.gradientAngle}°)`;
+}
+
+const NEW_CANVAS_SIZE_PRESETS = [
+  { width: 1024, height: 1024, label: '1024 × 1024' },
+  { width: 1920, height: 1080, label: '1920 × 1080' },
+  { width: 1080, height: 1920, label: '1080 × 1920' },
+  { width: 2480, height: 3508, label: '2480 × 3508' },
+];
+const MAX_NEW_LAYER_NAME_LENGTH = 40;
+
+function defaultNewCanvasLayers() {
+  return [{
+    name: '背景',
+    blendMode: 'normal',
+    editLocked: false,
+    strokeColorLocked: false,
+    fixedColor: DEFAULT_LAYER_FIXED_COLOR,
+    fill: '#ffffff',
+    imageFile: null,
+    imageName: '',
+  }];
+}
+
+function cloneNewCanvasLayers(layers) {
+  return layers.map((layer) => ({ ...layer }));
+}
+
+function formatImageFileSize(bytes) {
+  const numeric = Number(bytes);
+  if (!Number.isFinite(numeric) || numeric < 0) return '';
+  if (numeric < 1024) return `${numeric} B`;
+  const kilobytes = numeric / 1024;
+  if (kilobytes < 1024) return `${kilobytes.toFixed(1)} KB`;
+  const megabytes = kilobytes / 1024;
+  if (megabytes < 1024) return `${megabytes.toFixed(1)} MB`;
+  return `${(megabytes / 1024).toFixed(2)} GB`;
+}
+
+
 export class StudioUI {
   /**
    * @param {{
@@ -78,7 +162,20 @@ export class StudioUI {
    *     redo: () => void,
    *     exportPng: () => Promise<{filename?: string}>,
    *     exportPsd: () => Promise<{filename?: string}>,
-   *     newCanvas: (size: {width: number, height: number}) => void
+   *     newCanvas: (preset: {
+   *       width: number,
+   *       height: number,
+   *       layers: Array<object>,
+   *       presetLayers?: Array<object>
+   *     }) => Promise<void> | void,
+   *     importImage: (request: {
+   *       file: Blob,
+   *       target: 'new-layer' | 'active-overlay' | 'active-replace'
+   *     }) => Promise<{ message?: string }> | { message?: string },
+   *     activeLayerChanged?: () => void,
+   *     settingsChanged?: () => void,
+   *     exportBackup?: () => Promise<{ filename?: string }>,
+   *     importBackup?: (request: { file: Blob }) => Promise<{ message?: string }>
    *   }
    * }} options
    */
@@ -92,14 +189,25 @@ export class StudioUI {
 
     this.currentTool = 'brush';
     this.brushSize = DEFAULT_BRUSH_SIZE;
+    this.brushPresets = defaultBrushPresets();
+    this.eraserPresets = defaultEraserPresets();
+    /** Saved layer preset list shown top-to-bottom in the new-canvas dialog. */
+    this.newCanvasPresetLayers = defaultNewCanvasLayers();
+    this._newCanvasDraftLayers = null;
+    this._presetDialogTool = 'brush';
+    this._presetDialogDraft = { brush: clonePresets(this.brushPresets), eraser: clonePresets(this.eraserPresets) };
     this.colorBoundary = DEFAULT_COLOR_BOUNDARY;
+    /** Currently configured two-color screen-tone style. */
+    this.tone = normalizeTone(DEFAULT_TONE);
+    /** True when the palette's selected stroke style is the screen tone. */
+    this.toneSelected = false;
+    /** User-defined dot-grid tones listed as extra palette swatches. */
+    this.customTones = [];
     this.selectionRotationAngle = 90;
     this.editingRotation = 0;
 
     this._pendingCanvas = null;
-    this._opacityBefore = new Map();
-    this._fixedColorBefore = new Map();
-    this._textBefore = null;
+    this._layerSettingsLayerId = null;
     this._toastTimer = null;
 
     this.elements = {
@@ -108,6 +216,10 @@ export class StudioUI {
       newCanvasBtn: byId(this.root, 'new-canvas-btn'),
       exportBtn: byId(this.root, 'export-btn'),
       exportPsdBtn: byId(this.root, 'export-psd-btn'),
+      imageImportBtn: byId(this.root, 'image-import-btn'),
+      backupDownloadBtn: byId(this.root, 'backup-download-btn'),
+      backupUploadBtn: byId(this.root, 'backup-upload-btn'),
+      backupFileInput: byId(this.root, 'backup-file-input'),
       docSizePill: byId(this.root, 'doc-size-pill'),
       activeLayerPill: byId(this.root, 'active-layer-pill'),
       undoBtn: byId(this.root, 'undo-btn'),
@@ -118,6 +230,31 @@ export class StudioUI {
       currentColorLabel: byId(this.root, 'current-color-label'),
       colorPicker: byId(this.root, 'color-picker'),
       addColorBtn: byId(this.root, 'add-color-btn'),
+      tonePatternGrid: byId(this.root, 'tone-pattern-grid'),
+      toneCurrentLabel: byId(this.root, 'tone-current-label'),
+      toneForeground: byId(this.root, 'tone-foreground'),
+      toneForegroundLabel: byId(this.root, 'tone-foreground-label'),
+      toneBackground: byId(this.root, 'tone-background'),
+      toneBackgroundLabel: byId(this.root, 'tone-background-label'),
+      toneDensity: byId(this.root, 'tone-density'),
+      toneDensityLabel: byId(this.root, 'tone-density-label'),
+      toneDensityOutput: byId(this.root, 'tone-density-output'),
+      toneCustomOpen: byId(this.root, 'tone-custom-open'),
+      toneCustomDialog: byId(this.root, 'tone-custom-dialog'),
+      toneCustomName: byId(this.root, 'tone-custom-name'),
+      toneCustomDotSize: byId(this.root, 'tone-custom-dot-size'),
+      toneCustomDotSizeOutput: byId(this.root, 'tone-custom-dot-size-output'),
+      toneCustomSpacing: byId(this.root, 'tone-custom-spacing'),
+      toneCustomSpacingOutput: byId(this.root, 'tone-custom-spacing-output'),
+      toneCustomGradientStart: byId(this.root, 'tone-custom-gradient-start'),
+      toneCustomGradientStartOutput: byId(this.root, 'tone-custom-gradient-start-output'),
+      toneCustomGradientEnd: byId(this.root, 'tone-custom-gradient-end'),
+      toneCustomGradientEndOutput: byId(this.root, 'tone-custom-gradient-end-output'),
+      toneCustomGradientAngle: byId(this.root, 'tone-custom-gradient-angle'),
+      toneCustomGradientAngleOutput: byId(this.root, 'tone-custom-gradient-angle-output'),
+      toneCustomPreview: byId(this.root, 'tone-custom-preview'),
+      toneCustomCancel: byId(this.root, 'tone-custom-cancel'),
+      toneCustomAdd: byId(this.root, 'tone-custom-add'),
       strokeRule: byId(this.root, 'stroke-rule'),
       toolBrush: byId(this.root, 'tool-brush'),
       toolEraser: byId(this.root, 'tool-eraser'),
@@ -141,6 +278,7 @@ export class StudioUI {
       addLayerBtn: byId(this.root, 'add-layer-btn'),
       addTextLayerBtn: byId(this.root, 'add-text-layer-btn'),
       clearLayerBtn: byId(this.root, 'clear-layer-btn'),
+      layerMoveModeBtn: byId(this.root, 'layer-move-mode-btn'),
       layerList: byId(this.root, 'layer-list'),
       textControls: byId(this.root, 'text-controls'),
       textActiveName: byId(this.root, 'text-active-name'),
@@ -168,12 +306,79 @@ export class StudioUI {
       tabList: byId(this.root, 'tab-list'),
       tabAddBtn: byId(this.root, 'tab-add-btn'),
       tabMemory: byId(this.root, 'tab-memory'),
+      zoomSlider: byId(this.root, 'zoom-slider'),
+      zoomOutput: byId(this.root, 'zoom-output'),
+      zoomOutBtn: byId(this.root, 'zoom-out-btn'),
+      zoomInBtn: byId(this.root, 'zoom-in-btn'),
+      zoomResetBtn: byId(this.root, 'zoom-reset-btn'),
+      canvasViewport: byId(this.root, 'canvas-viewport'),
+      canvasScrollContent: byId(this.root, 'canvas-scroll-content'),
+      canvas: byId(this.root, 'canvas'),
+      minimapCanvas: byId(this.root, 'minimap-canvas'),
+      minimapStage: byId(this.root, 'minimap-stage'),
+      minimapViewport: byId(this.root, 'minimap-viewport'),
+      layerSettingsDialog: byId(this.root, 'layer-settings-dialog'),
+      layerSettingsTitle: byId(this.root, 'layer-settings-title'),
+      layerSettingsDescription: byId(this.root, 'layer-settings-description'),
+      layerSettingsKind: byId(this.root, 'layer-settings-kind'),
+      layerSettingsTarget: byId(this.root, 'layer-settings-target'),
+      layerSettingsName: byId(this.root, 'layer-settings-name'),
+      layerSettingsBlend: byId(this.root, 'layer-settings-blend'),
+      layerSettingsOpacity: byId(this.root, 'layer-settings-opacity'),
+      layerSettingsOpacityOutput: byId(this.root, 'layer-settings-opacity-output'),
+      layerSettingsTransparency: byId(this.root, 'layer-settings-transparency'),
+      layerSettingsEditLock: byId(this.root, 'layer-settings-edit-lock'),
+      layerSettingsPaintFields: byId(this.root, 'layer-settings-paint-fields'),
+      layerSettingsColorLock: byId(this.root, 'layer-settings-color-lock'),
+      layerSettingsFixedColor: byId(this.root, 'layer-settings-fixed-color'),
+      layerSettingsCancel: byId(this.root, 'layer-settings-cancel'),
+      layerSettingsSave: byId(this.root, 'layer-settings-save'),
+      presetEditBtn: byId(this.root, 'preset-edit-btn'),
+      presetDialog: byId(this.root, 'preset-dialog'),
+      presetTabBrush: byId(this.root, 'preset-tab-brush'),
+      presetTabEraser: byId(this.root, 'preset-tab-eraser'),
+      presetSettingList: byId(this.root, 'preset-setting-list'),
+      presetCancel: byId(this.root, 'preset-cancel'),
+      presetSave: byId(this.root, 'preset-save'),
+      newSizePresets: byId(this.root, 'new-size-presets'),
+      newCanvasWidth: byId(this.root, 'new-canvas-width'),
+      newCanvasHeight: byId(this.root, 'new-canvas-height'),
+      newPresetLayerList: byId(this.root, 'new-preset-layer-list'),
+      newPresetAddLayer: byId(this.root, 'new-preset-add-layer'),
+      newPresetReset: byId(this.root, 'new-preset-reset'),
       toast: byId(this.root, 'toast'),
       dialog: byId(this.root, 'new-canvas-dialog'),
       dialogDescription: byId(this.root, 'dialog-description'),
       dialogCancel: byId(this.root, 'dialog-cancel'),
       dialogConfirm: byId(this.root, 'dialog-confirm'),
+      imageDialog: byId(this.root, 'image-import-dialog'),
+      imageFileInput: byId(this.root, 'image-import-file'),
+      imageMeta: byId(this.root, 'image-import-meta'),
+      imageTarget: byId(this.root, 'image-import-target'),
+      imageHint: byId(this.root, 'image-import-hint'),
+      imageCancel: byId(this.root, 'image-import-cancel'),
+      imageConfirm: byId(this.root, 'image-import-confirm'),
     };
+
+    if (
+      typeof this.callbacks.exportBackup !== 'function'
+      || typeof this.callbacks.importBackup !== 'function'
+    ) {
+      this.elements.backupDownloadBtn.hidden = true;
+      this.elements.backupUploadBtn.hidden = true;
+      this.elements.backupFileInput.hidden = true;
+    }
+
+    this.zoom = new ZoomViewport({
+      canvas: this.elements.canvas,
+      viewport: this.elements.canvasViewport,
+      content: this.elements.canvasScrollContent,
+      getDocumentSize: () => ({
+        width: this.layerManager.width,
+        height: this.layerManager.height,
+      }),
+    });
+    this.zoom.onChange = (info) => this._handleZoomChange(info);
 
     this._bindEvents();
     this.refreshAll();
@@ -186,12 +391,29 @@ export class StudioUI {
   /** Style object consumed by StrokeEngine for each new stroke. */
   getStyle() {
     const activeLayer = this.layerManager.getActiveLayer();
-    const color = activeLayer?.strokeColorLocked
-      ? activeLayer.fixedColor
-      : this.palette.selectedColor;
+
+    if (activeLayer?.strokeColorLocked) {
+      // The per-layer fixed color remains a solid color and overrides tones.
+      return {
+        color: activeLayer.fixedColor,
+        tone: null,
+        width: this.brushSize,
+        tool: this.currentTool,
+      };
+    }
+
+    if (this.toneSelected) {
+      return {
+        color: this.tone.foreground,
+        tone: this.tone,
+        width: this.brushSize,
+        tool: this.currentTool,
+      };
+    }
 
     return {
-      color,
+      color: this.palette.selectedColor,
+      tone: null,
       width: this.brushSize,
       tool: this.currentTool,
     };
@@ -205,25 +427,231 @@ export class StudioUI {
     };
   }
 
-  /** Activate a drawing or selection tool. */
+  /**
+   * Activate a drawing/selection tool or the layer-unit movement mode.
+   * Switching to brush/eraser/lasso/color-select exits layer-move mode.
+   */
   setTool(tool) {
-    if (tool !== 'brush' && tool !== 'eraser' && tool !== 'lasso' && tool !== 'color-select') {
+    if (
+      tool !== 'brush'
+      && tool !== 'eraser'
+      && tool !== 'lasso'
+      && tool !== 'color-select'
+      && tool !== 'layer-move'
+    ) {
       return;
     }
     this.currentTool = tool;
     this.refreshTools();
+    this._notifySettingsChanged();
   }
 
   /** Programmatically set the brush diameter in pixels. */
   setBrushSize(value) {
     this.brushSize = clampBrushSize(value);
     this.refreshTools();
+    this._notifySettingsChanged();
+  }
+
+  /** Programmatically replace the five brush presets. */
+  setBrushPresets(rawPresets) {
+    this.brushPresets = normalizeBrushPresets(rawPresets);
+    this.refreshTools();
+    this._notifySettingsChanged();
+  }
+
+  /** Programmatically replace the five eraser presets. */
+  setEraserPresets(rawPresets) {
+    this.eraserPresets = normalizeEraserPresets(rawPresets);
+    this.refreshTools();
+    this._notifySettingsChanged();
+  }
+
+  /** Programmatically set the view zoom (50..400%). */
+  setZoom(value) {
+    const zoom = this.zoom.setZoom(value);
+    this._notifySettingsChanged();
+    return zoom;
+  }
+
+  /** Return the current view zoom percentage. */
+  getZoom() {
+    return this.zoom.getZoom();
+  }
+
+  zoomBy(delta) {
+    return this.zoom.zoomBy(delta);
+  }
+
+  zoomReset() {
+    return this.zoom.resetZoom();
+  }
+
+  /**
+   * Capture palette, tone, custom tones, presets, tool settings, zoom, rotation
+   * angle, and the last confirmed new-canvas layer preset as one normalized
+   * snapshot for OPFS/backup persistence.
+   */
+  async captureSettingsSnapshot() {
+    const newCanvasPresetLayers = await Promise.all(
+      this.newCanvasPresetLayers.map(async (layer) => {
+        let imageDataUrl = null;
+        if (layer.imageFile) {
+          try {
+            imageDataUrl = await blobToDataUrl(layer.imageFile);
+          } catch {
+            imageDataUrl = null;
+          }
+        }
+        return {
+          name: layer.name,
+          blendMode: layer.blendMode,
+          editLocked: Boolean(layer.editLocked),
+          strokeColorLocked: Boolean(layer.strokeColorLocked),
+          fixedColor: layer.fixedColor,
+          fill: layer.fill ?? null,
+          imageName: layer.imageName ?? '',
+          imageDataUrl,
+        };
+      }),
+    );
+
+    return normalizeSettings({
+      brushSize: this.brushSize,
+      currentTool: this.currentTool,
+      brushPresets: clonePresets(this.brushPresets),
+      eraserPresets: clonePresets(this.eraserPresets),
+      palette: {
+        colors: this.palette.colors.map((color) => ({
+          value: color.value,
+          name: color.name,
+          removable: color.removable,
+        })),
+        selectedColor: this.palette.selectedColor,
+      },
+      tone: {
+        ...this.tone,
+        custom: this.tone.custom ? { ...this.tone.custom } : null,
+      },
+      toneSelected: this.toneSelected,
+      customTones: this.customTones.map((customTone) => ({ ...customTone })),
+      colorBoundary: this.colorBoundary,
+      zoom: this.zoom.getZoom(),
+      selectionRotationAngle: this.selectionRotationAngle,
+      newCanvasPresetLayers,
+    }, { strict: true });
+  }
+
+  /**
+   * Replace UI settings with a validated OPFS/backup snapshot without treating
+   * the restoration itself as a new settings edit.
+   */
+  applySettingsSnapshot(rawSettings) {
+    const settings = normalizeSettings(rawSettings, { strict: true });
+
+    this.palette.setSnapshot(settings.palette);
+    this.brushPresets = settings.brushPresets.map((preset) => ({ ...preset }));
+    this.eraserPresets = settings.eraserPresets.map((preset) => ({ ...preset }));
+    this.brushSize = settings.brushSize;
+    this.currentTool = settings.currentTool;
+    this.colorBoundary = settings.colorBoundary;
+    this.selectionRotationAngle = settings.selectionRotationAngle;
+    this.customTones = settings.customTones.map((customTone) => ({ ...customTone }));
+    this.tone = {
+      ...settings.tone,
+      custom: settings.tone.custom ? { ...settings.tone.custom } : null,
+    };
+    this.toneSelected = settings.toneSelected;
+    this.newCanvasPresetLayers = settings.newCanvasPresetLayers.map((layer) => ({
+      name: layer.name,
+      blendMode: layer.blendMode,
+      editLocked: layer.editLocked,
+      strokeColorLocked: layer.strokeColorLocked,
+      fixedColor: layer.fixedColor,
+      fill: layer.fill,
+      imageFile: layer.imageDataUrl ? dataUrlToBlob(layer.imageDataUrl) : null,
+      imageName: layer.imageDataUrl ? layer.imageName : '',
+    }));
+
+    this.zoom.setZoom(settings.zoom);
+    this.refreshAll();
+  }
+
+  _notifySettingsChanged() {
+    this.callbacks.settingsChanged?.();
   }
 
   /** Programmatically set the color-selection boundary threshold. */
   setColorBoundary(value) {
     this.colorBoundary = clampColorBoundary(value);
     this.refreshTools();
+    this._notifySettingsChanged();
+  }
+
+  /**
+   * Programmatically configure the two-color screen tone. `selected` switches
+   * the palette's stroke style between the tone and the last solid color.
+   * @param {{pattern?: string, density?: number, foreground?: string, background?: string}} rawTone
+   * @param {boolean} [selected=false]
+   */
+  setTone(rawTone, selected = false) {
+    this.tone = normalizeTone(rawTone);
+    if (
+      this.tone.pattern === TONE_CUSTOM_PATTERN
+      && this.tone.custom
+      && !this.customTones.some((entry) => sameCustomTone(entry, this.tone.custom))
+    ) {
+      this.customTones.push({ ...this.tone.custom });
+    }
+    this.toneSelected = Boolean(selected);
+    this.refreshPalette();
+    this._notifySettingsChanged();
+  }
+
+  /** Load user-defined custom tone definitions from a profile. */
+  setCustomTones(rawCustomTones = []) {
+    this.customTones = [];
+    if (!Array.isArray(rawCustomTones)) return;
+
+    for (const rawCustom of rawCustomTones) {
+      try {
+        this.customTones.push(normalizeCustomTone(rawCustom));
+      } catch {
+        // Programmatic callers normally pass normalized profile entries.
+      }
+    }
+
+    if (
+      this.tone.pattern === TONE_CUSTOM_PATTERN
+      && this.tone.custom
+      && !this.customTones.some((entry) => sameCustomTone(entry, this.tone.custom))
+    ) {
+      this.customTones.push({ ...this.tone.custom });
+    }
+    this._notifySettingsChanged();
+  }
+
+  /** Choose a built-in tone pattern and activate the screen-tone stroke style. */
+  setTonePattern(pattern) {
+    if (!TONE_PATTERN_TYPES.some((entry) => entry.value === pattern)) return;
+    this.tone = normalizeTone({ ...this.tone, pattern, custom: null });
+    this.toneSelected = true;
+    this.refreshPalette();
+    this._notifySettingsChanged();
+  }
+
+  /** Add/select a user-defined dot-grid tone. */
+  setCustomTone(rawCustom) {
+    const custom = normalizeCustomTone(rawCustom, { strict: true });
+    this.customTones.push(custom);
+    this.tone = normalizeTone({
+      ...this.tone,
+      pattern: TONE_CUSTOM_PATTERN,
+      custom,
+    });
+    this.toneSelected = true;
+    this.refreshPalette();
+    this._notifySettingsChanged();
   }
 
   /** Apply a temporary editing-view rotation angle (non-destructive). */
@@ -256,6 +684,10 @@ export class StudioUI {
       this.showToast('選択範囲を作成してから画像を回転してください。', { error: true });
       return false;
     }
+    if (layer.editLocked) {
+      this.showToast('編集ロック中のレイヤーでは画像を回転できません。', { error: true });
+      return false;
+    }
     if (angle === 0) {
       this.showToast('回転角度は0以外を指定してください。', { error: true });
       return false;
@@ -272,6 +704,7 @@ export class StudioUI {
       redo: () => rotateSelectionContent(layer, selection, angle, captured.bounds),
       undo: () => {
         layer.ctx.putImageData(captured.imageData, captured.x, captured.y);
+        layer.markRasterChanged();
       },
     });
 
@@ -285,6 +718,7 @@ export class StudioUI {
       clearTimeout(this._toastTimer);
       this._toastTimer = null;
     }
+    this.zoom?.destroy();
   }
 
   refreshAll() {
@@ -294,13 +728,93 @@ export class StudioUI {
     this.refreshTools();
     this.refreshLayers();
     this.refreshHistory();
+    this.zoom.refreshLayout({ preserveCenter: true });
+    this.refreshZoomControls();
+    this.refreshRotationControls();
+    this.refreshMinimap();
+  }
+
+  refreshZoomControls() {
+    const zoom = this.zoom.getZoom();
+    const e = this.elements;
+    e.zoomSlider.value = String(zoom);
+    e.zoomOutput.textContent = `${zoom}%`;
+    e.zoomOutBtn.disabled = zoom <= MIN_ZOOM;
+    e.zoomInBtn.disabled = zoom >= MAX_ZOOM;
+    e.zoomResetBtn.disabled = zoom === 100;
+  }
+
+  _handleZoomChange(info) {
+    if (!this.zoom) return;
+    this.refreshZoomControls();
+    this.refreshMinimapOverlay();
+    if (info?.reason !== 'scroll') {
+      this.callbacks.refreshViewRotation?.();
+    }
+  }
+
+  /**
+   * Draw the whole-image thumbnail into the minimap canvas and update the
+   * rectangle showing the currently visible image region.
+   */
+  refreshMinimap() {
+    const e = this.elements;
+    const width = this.layerManager.width;
+    const height = this.layerManager.height;
+    if (!width || !height || !e.minimapCanvas) return;
+
+    const maxWidth = 180;
+    const maxHeight = 130;
+    const scale = Math.min(maxWidth / width, maxHeight / height);
+    const thumbWidth = Math.max(1, Math.round(width * scale));
+    const thumbHeight = Math.max(1, Math.round(height * scale));
+
+    e.minimapCanvas.width = thumbWidth;
+    e.minimapCanvas.height = thumbHeight;
+    // The stage border adds two pixels; the canvas fills the inner content.
+    e.minimapStage.style.width = `${thumbWidth + 2}px`;
+    e.minimapStage.style.height = `${thumbHeight + 2}px`;
+
+    const ctx = e.minimapCanvas.getContext('2d');
+    if (!ctx) return;
+    ctx.save();
+    ctx.clearRect(0, 0, thumbWidth, thumbHeight);
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(this.renderer.displayCanvas, 0, 0, thumbWidth, thumbHeight);
+    ctx.restore();
+
+    this.refreshMinimapOverlay();
+  }
+
+  refreshMinimapOverlay() {
+    const e = this.elements;
+    const { width, height } = this.layerManager;
+    const overlay = e.minimapViewport;
+    const thumbWidth = e.minimapCanvas.width;
+    const thumbHeight = e.minimapCanvas.height;
+    if (!overlay || !width || !height || thumbWidth <= 0 || thumbHeight <= 0) return;
+
+    const rect = this.zoom.getVisibleRect();
+    const left = Math.max(0, Math.min(thumbWidth, (rect.x0 / width) * thumbWidth));
+    const top = Math.max(0, Math.min(thumbHeight, (rect.y0 / height) * thumbHeight));
+    const right = Math.max(0, Math.min(thumbWidth, (rect.x1 / width) * thumbWidth));
+    const bottom = Math.max(0, Math.min(thumbHeight, (rect.y1 / height) * thumbHeight));
+
+    overlay.style.left = `${left}px`;
+    overlay.style.top = `${top}px`;
+    overlay.style.width = `${Math.max(1, right - left)}px`;
+    overlay.style.height = `${Math.max(1, bottom - top)}px`;
+    const zoom = this.zoom.getZoom();
+    overlay.setAttribute(
+      'aria-label',
+      `表示領域: 左上 (${Math.round(rect.x0)}, ${Math.round(rect.y0)}) px、`
+        + `右下 (${Math.round(rect.x1)}, ${Math.round(rect.y1)}) px、倍率 ${zoom}%`,
+    );
   }
 
   /** Clear per-document transient snapshots when active tab/layer IDs change. */
   resetTransientState() {
-    this._opacityBefore.clear();
-    this._fixedColorBefore.clear();
-    this._textBefore = null;
+    this._closeLayerSettingsDialog();
     this._pendingCanvas = null;
   }
 
@@ -414,13 +928,15 @@ export class StudioUI {
       swatch.dataset.color = color.value;
       swatch.title = color.name;
       swatch.setAttribute('aria-label', color.name);
-      const isSelected = selected === color.value;
+      const isSelected = !this.toneSelected && selected === color.value;
       swatch.classList.toggle('selected', isSelected);
       swatch.setAttribute('aria-pressed', String(isSelected));
 
       swatch.addEventListener('click', () => {
         this.palette.selectColor(color.value);
+        this.toneSelected = false;
         this.refreshPalette();
+        this._notifySettingsChanged();
       });
 
       wrap.append(swatch);
@@ -437,6 +953,7 @@ export class StudioUI {
           event.stopPropagation();
           if (this.palette.removeColor(color.value)) {
             this.refreshPalette();
+            this._notifySettingsChanged();
             this.showToast(`${color.name} をパレットから削除しました`);
           }
         });
@@ -447,16 +964,120 @@ export class StudioUI {
       grid.append(wrap);
     }
 
-    this.elements.currentColorChip.style.background = selected;
-    this.elements.currentColorLabel.textContent = selected.toUpperCase();
-    this.elements.colorPicker.value = selected;
+    const tone = this.tone;
+    const e = this.elements;
+    const isCustomPattern = tone.pattern === TONE_CUSTOM_PATTERN;
+
+    e.toneForeground.value = tone.foreground;
+    e.toneForegroundLabel.textContent = tone.foreground.toUpperCase();
+    e.toneBackground.value = tone.background;
+    e.toneBackgroundLabel.textContent = tone.background.toUpperCase();
+    e.toneDensity.disabled = isCustomPattern;
+    e.toneDensity.value = String(tone.density);
+    e.toneDensityLabel.textContent = isCustomPattern ? '密度（プリセット用）' : '密度';
+    e.toneDensityOutput.textContent = isCustomPattern ? '—' : `${tone.density}%`;
+    e.toneCurrentLabel.textContent = toneSummaryLabel(tone);
+
+    e.tonePatternGrid.replaceChildren();
+    for (const entry of TONE_PATTERN_TYPES) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'tone-swatch';
+      button.dataset.tonePattern = entry.value;
+      button.title = `${entry.label}スクリーントーン (${tone.foreground.toUpperCase()} / ${tone.background.toUpperCase()}, ${tone.density}%)`;
+      button.setAttribute('aria-label', `${entry.label} スクリーントーン`);
+
+      const previewTone = normalizeTone({
+        ...tone,
+        pattern: entry.value,
+        custom: null,
+      });
+      const preview = createTonePreviewCanvas(previewTone, 48);
+      preview.setAttribute('aria-hidden', 'true');
+      const label = document.createElement('span');
+      label.className = 'tone-swatch-label';
+      label.textContent = entry.label;
+      button.append(preview, label);
+
+      const isSelected = this.toneSelected && tone.pattern === entry.value;
+      button.classList.toggle('selected', isSelected);
+      button.setAttribute('aria-pressed', String(isSelected));
+
+      button.addEventListener('click', () => {
+        this.setTonePattern(entry.value);
+      });
+
+      e.tonePatternGrid.append(button);
+    }
+
+    for (const customEntry of this.customTones) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'tone-swatch tone-swatch-custom';
+      button.dataset.tonePattern = TONE_CUSTOM_PATTERN;
+      button.dataset.customToneName = customEntry.name;
+      button.title = `${customEntry.name} 自作スクリーントーン `
+        + `(ドット ${customEntry.dotSize}px / 間隔 ${customEntry.spacing}px / `
+        + `グラデーション ${customEntry.gradientStart}%→${customEntry.gradientEnd}%・${customEntry.gradientAngle}°, `
+        + `インク ${tone.foreground.toUpperCase()} / ベース ${tone.background.toUpperCase()})`;
+      button.setAttribute('aria-label', `${customEntry.name} 自作スクリーントーン`);
+
+      const previewTone = normalizeTone({
+        ...tone,
+        pattern: TONE_CUSTOM_PATTERN,
+        custom: customEntry,
+      });
+      const preview = createTonePreviewCanvas(previewTone, 48);
+      preview.setAttribute('aria-hidden', 'true');
+      const label = document.createElement('span');
+      label.className = 'tone-swatch-label';
+      label.textContent = customEntry.name;
+      button.append(preview, label);
+
+      const isSelected = (
+        this.toneSelected
+        && tone.pattern === TONE_CUSTOM_PATTERN
+        && tone.custom
+        && sameCustomTone(tone.custom, customEntry)
+      );
+      button.classList.toggle('selected', isSelected);
+      button.setAttribute('aria-pressed', String(isSelected));
+
+      button.addEventListener('click', () => {
+        this.tone = normalizeTone({
+          ...this.tone,
+          pattern: TONE_CUSTOM_PATTERN,
+          custom: customEntry,
+        });
+        this.toneSelected = true;
+        this.refreshPalette();
+        this._notifySettingsChanged();
+      });
+
+      e.tonePatternGrid.append(button);
+    }
+
+    if (this.toneSelected) {
+      const preview = createTonePreviewCanvas(tone, 24);
+      e.currentColorChip.style.background = selected;
+      e.currentColorChip.style.backgroundImage = `url(${preview.toDataURL('image/png')})`;
+      e.currentColorChip.style.backgroundSize = 'cover';
+      e.currentColorLabel.textContent = `トーン ${toneSummaryLabel(tone)}`;
+    } else {
+      e.currentColorChip.style.backgroundImage = 'none';
+      e.currentColorChip.style.background = selected;
+      e.currentColorLabel.textContent = selected.toUpperCase();
+    }
+
+    e.colorPicker.value = selected;
 
     const alreadyInPalette = this.palette.hasColor(selected);
-    this.elements.addColorBtn.disabled = alreadyInPalette;
-    this.elements.addColorBtn.textContent = alreadyInPalette
+    e.addColorBtn.disabled = alreadyInPalette;
+    e.addColorBtn.textContent = alreadyInPalette
       ? '追加済み'
       : 'パレットへ追加';
     this.refreshStrokeRule();
+    this.refreshPresetButtons();
   }
 
   refreshTools() {
@@ -469,16 +1090,14 @@ export class StudioUI {
     for (const [button, tool] of toolButtons) {
       button.setAttribute('aria-pressed', String(this.currentTool === tool));
     }
+    this.elements.layerMoveModeBtn?.setAttribute(
+      'aria-pressed',
+      String(this.currentTool === 'layer-move'),
+    );
 
     this.elements.brushSizeInput.value = String(this.brushSize);
     this.elements.brushSizeOutput.textContent = `${this.brushSize} px`;
-
-    for (const chip of this.elements.sizePresets.querySelectorAll('.chip-btn')) {
-      chip.setAttribute(
-        'aria-pressed',
-        String(Number(chip.dataset.size) === this.brushSize),
-      );
-    }
+    this.refreshPresetButtons();
 
     this.elements.colorBoundaryInput.value = String(this.colorBoundary);
     this.elements.colorBoundaryOutput.textContent = `${this.colorBoundary}段階`;
@@ -493,6 +1112,65 @@ export class StudioUI {
     this.elements.clearSelectionBtn.disabled = !selection;
     this.refreshRotationControls();
     this.refreshStrokeRule();
+  }
+
+  /** Render the five preset chips for the selected brush/eraser tool. */
+  refreshPresetButtons() {
+    const container = this.elements.sizePresets;
+    if (!container) return;
+    const presetTool = this.currentTool === 'eraser' ? 'eraser' : 'brush';
+    const presets = presetTool === 'eraser' ? this.eraserPresets : this.brushPresets;
+    const activeIndex = findActivePresetIndex(
+      presets,
+      this.brushSize,
+      this.palette.selectedColor,
+      this.toneSelected,
+    );
+
+    container.replaceChildren();
+    for (const [index, preset] of presets.entries()) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'chip-btn preset-chip';
+      button.dataset.presetIndex = String(index);
+      button.dataset.presetTool = presetTool;
+      button.dataset.size = String(preset.size);
+      button.dataset.color = preset.color;
+      button.setAttribute('aria-pressed', String(index === activeIndex));
+      button.setAttribute(
+        'aria-label',
+        `${presetTool === 'eraser' ? '消しゴム' : 'ブラシ'}プリセット ${preset.name} ${preset.size}px (${preset.color.toUpperCase()})`,
+      );
+      button.title = `${preset.name} / ${preset.size}px / ${preset.color.toUpperCase()}`;
+
+      const dot = document.createElement('span');
+      dot.className = 'preset-dot';
+      dot.style.background = preset.color;
+      dot.setAttribute('aria-hidden', 'true');
+      const name = document.createElement('span');
+      name.className = 'preset-name';
+      name.textContent = preset.name;
+      const size = document.createElement('span');
+      size.className = 'preset-size';
+      size.textContent = `${preset.size}px`;
+      button.append(dot, name, size);
+
+      button.addEventListener('click', () => this.applyPreset(presetTool, index));
+      container.append(button);
+    }
+  }
+
+  /** Switch to a preset: apply its diameter, size, and solid color. */
+  applyPreset(tool, index) {
+    const presets = tool === 'eraser' ? this.eraserPresets : this.brushPresets;
+    const preset = presets[index];
+    if (!preset) return;
+    this.brushSize = clampBrushSize(preset.size);
+    this.palette.selectColor(normalizeHexColor(preset.color));
+    this.toneSelected = false;
+    this.refreshPalette();
+    this.refreshTools();
+    this._notifySettingsChanged();
   }
 
   refreshRotationControls() {
@@ -512,6 +1190,23 @@ export class StudioUI {
     const activeLayer = this.layerManager.getActiveLayer();
     const rule = this.elements.strokeRule;
 
+    if (activeLayer?.editLocked) {
+      rule.textContent =
+        `編集ロック: ${activeLayer.name}（ブラシ/消しゴム描画、範囲選択、テキスト編集、レイヤー移動、消去は不可）`;
+      rule.classList.add('locked');
+      rule.classList.remove('tone');
+      return;
+    }
+
+    if (this.currentTool === 'layer-move') {
+      rule.textContent = activeLayer?.kind === 'text'
+        ? 'レイヤー移動モード: ドラッグまたは矢印キーでテキストレイヤー全体を移動（Shift+矢印は10px）'
+        : 'レイヤー移動モード: ドラッグまたは矢印キーで選択レイヤー全体を移動（Shift+矢印は10px）';
+      rule.classList.remove('locked');
+      rule.classList.remove('tone');
+      return;
+    }
+
     if (activeLayer?.kind === 'text') {
       rule.textContent =
         'テキストレイヤー: キャンバスをドラッグして文字を移動（ブラシ/消しゴム描画と範囲選択は不可）';
@@ -523,11 +1218,27 @@ export class StudioUI {
       rule.textContent =
         `描画色: ${activeLayer.name} の固定色 ${activeLayer.fixedColor.toUpperCase()}`;
       rule.classList.add('locked');
-    } else {
-      rule.textContent =
-        `描画色: パレットの選択色 ${this.palette.selectedColor.toUpperCase()}`;
-      rule.classList.remove('locked');
+      rule.classList.remove('tone');
+      return;
     }
+
+    if (this.toneSelected) {
+      const tone = this.tone;
+      const summary = tone.pattern === TONE_CUSTOM_PATTERN && tone.custom
+        ? customToneRuleSummary(tone.custom)
+        : `${tonePatternLabel(tone.pattern)} ${tone.density}%`;
+      rule.textContent =
+        `描画色: スクリーントーン ${summary}`
+        + ` (インク ${tone.foreground.toUpperCase()} / ベース ${tone.background.toUpperCase()})`;
+      rule.classList.remove('locked');
+      rule.classList.add('tone');
+      return;
+    }
+
+    rule.textContent =
+      `描画色: パレットの選択色 ${this.palette.selectedColor.toUpperCase()}`;
+    rule.classList.remove('locked');
+    rule.classList.remove('tone');
   }
 
   refreshLayers() {
@@ -556,6 +1267,8 @@ export class StudioUI {
         'aria-label',
         layer.visible ? `${layer.name} を非表示にする` : `${layer.name} を表示する`,
       );
+      visibilityBtn.setAttribute('role', 'switch');
+      visibilityBtn.setAttribute('aria-checked', String(layer.visible));
       visibilityBtn.innerHTML = layer.visible ? EYE_VISIBLE_SVG : EYE_HIDDEN_SVG;
       row.append(visibilityBtn);
 
@@ -572,7 +1285,8 @@ export class StudioUI {
       LayerManager.drawThumbnail(layer, thumbnail);
       row.append(thumbnail);
 
-      // Name, fixed stroke-color controls, opacity, and blend mode
+      // Read-only name and setting summary. Only visibility and stack order can
+      // be changed directly in the row; every other setting lives in the dialog.
       const info = document.createElement('div');
       info.className = 'layer-info';
 
@@ -583,10 +1297,10 @@ export class StudioUI {
       nameInput.type = 'text';
       nameInput.className = 'layer-name';
       nameInput.value = layer.name;
-      nameInput.maxLength = 40;
+      nameInput.readOnly = true;
       nameInput.dataset.layerId = layer.id;
-      nameInput.setAttribute('aria-label', 'レイヤー名');
-      nameInput.title = 'クリックして名前を編集';
+      nameInput.setAttribute('aria-label', `${layer.name} の名前（設定画面で変更）`);
+      nameInput.title = '名前は設定画面で変更できます';
       nameRow.append(nameInput);
 
       if (layer.kind === 'text') {
@@ -595,6 +1309,14 @@ export class StudioUI {
         kindBadge.textContent = 'テキスト';
         kindBadge.title = 'SVGモデルを保持するテキストレイヤー';
         nameRow.append(kindBadge);
+      }
+
+      if (layer.editLocked) {
+        const lockBadge = document.createElement('span');
+        lockBadge.className = 'layer-status-badge layer-edit-lock-badge';
+        lockBadge.textContent = '編集ロック';
+        lockBadge.title = 'このレイヤーの編集はロックされています（設定画面で解除）';
+        nameRow.append(lockBadge);
       }
 
       const layerIndex = this.layerManager.getLayerIndex(layer.id);
@@ -626,49 +1348,10 @@ export class StudioUI {
       );
       orderControls.append(moveUpBtn, moveDownBtn);
       nameRow.append(orderControls);
-
-      if (layer.kind === 'paint') {
-        const colorLockLabel = document.createElement('label');
-      colorLockLabel.className = 'layer-color-lock';
-      if (layer.strokeColorLocked) colorLockLabel.classList.add('locked');
-      colorLockLabel.title = 'このレイヤーのストローク色を固定色にする';
-      const colorLockInput = document.createElement('input');
-      colorLockInput.type = 'checkbox';
-      colorLockInput.className = 'layer-lock-color';
-      colorLockInput.dataset.layerId = layer.id;
-      colorLockInput.checked = layer.strokeColorLocked;
-      colorLockInput.setAttribute('aria-label', `${layer.name} のストローク色を固定する`);
-      colorLockLabel.append(colorLockInput, document.createElement('span'));
-      colorLockLabel.lastElementChild.textContent = '固定';
-      nameRow.append(colorLockLabel);
-
-      const fixedColorInput = document.createElement('input');
-      fixedColorInput.type = 'color';
-      fixedColorInput.className = 'layer-fixed-color';
-      fixedColorInput.dataset.layerId = layer.id;
-      fixedColorInput.value = layer.fixedColor;
-      fixedColorInput.title = `${layer.name} の固定色`;
-      fixedColorInput.setAttribute('aria-label', `${layer.name} の固定色`);
-      nameRow.append(fixedColorInput);
-      }
       info.append(nameRow);
 
-      const opacityRow = document.createElement('div');
-      opacityRow.className = 'layer-opacity-row';
-
-      const opacitySlider = document.createElement('input');
-      opacitySlider.type = 'range';
-      opacitySlider.className = 'range layer-opacity';
-      opacitySlider.min = 0;
-      opacitySlider.max = 100;
-      opacitySlider.step = 1;
-      opacitySlider.value = String(opaquePercent);
-      opacitySlider.dataset.layerId = layer.id;
-      opacitySlider.title = `不透明度 ${opaquePercent}% / 透明度 ${transparentPercent}%`;
-      opacitySlider.setAttribute(
-        'aria-label',
-        `${layer.name} の不透明度（透明 ${transparentPercent}%）`,
-      );
+      const summary = document.createElement('div');
+      summary.className = 'layer-summary';
 
       const opacityValue = document.createElement('span');
       opacityValue.className = 'opacity-value';
@@ -680,23 +1363,35 @@ export class StudioUI {
       transparencyValue.title = '透明度（100% − 不透明度）';
       transparencyValue.textContent = `透明 ${transparentPercent}%`;
 
-      const blendSelect = document.createElement('select');
-      blendSelect.className = 'layer-blend';
-      blendSelect.dataset.layerId = layer.id;
-      blendSelect.title = 'レイヤーの合成モード';
-      blendSelect.setAttribute('aria-label', `${layer.name} の合成モード`);
+      const blendLabel = document.createElement('span');
+      blendLabel.className = 'layer-blend-value';
+      blendLabel.title = '合成モード';
+      blendLabel.textContent = LAYER_BLEND_MODES.find((mode) => mode.value === layer.blendMode)?.label
+        ?? layer.blendMode;
 
-      for (const mode of LAYER_BLEND_MODES) {
-        const option = document.createElement('option');
-        option.value = mode.value;
-        option.textContent = mode.label;
-        blendSelect.append(option);
+      summary.append(opacityValue, transparencyValue, blendLabel);
+
+      if (layer.kind === 'paint' && layer.strokeColorLocked) {
+        const fixedBadge = document.createElement('span');
+        fixedBadge.className = 'layer-fixed-summary';
+        fixedBadge.title = '固定色';
+        fixedBadge.textContent = `固定色 ${String(layer.fixedColor).toUpperCase()}`;
+        summary.append(fixedBadge);
       }
-      blendSelect.value = layer.blendMode;
 
-      opacityRow.append(opacitySlider, opacityValue, transparencyValue, blendSelect);
-      info.append(opacityRow);
+      info.append(summary);
       row.append(info);
+
+      // Settings sub-screen button.
+      const settingsBtn = document.createElement('button');
+      settingsBtn.type = 'button';
+      settingsBtn.className = 'layer-settings-btn';
+      settingsBtn.dataset.layerAction = 'settings';
+      settingsBtn.dataset.layerId = layer.id;
+      settingsBtn.title = 'レイヤー設定画面を開く';
+      settingsBtn.setAttribute('aria-label', `${layer.name} の設定画面を開く`);
+      settingsBtn.innerHTML = SETTINGS_SVG;
+      row.append(settingsBtn);
 
       // Delete
       const deleteBtn = document.createElement('button');
@@ -733,10 +1428,7 @@ export class StudioUI {
     const active = this.layerManager.getActiveLayer();
     const isText = active?.kind === 'text';
     e.textControls.hidden = !isText;
-    if (!isText) {
-      this._textBefore = null;
-      return;
-    }
+    if (!isText) return;
 
     const model = active.text ?? {
       content: '',
@@ -787,15 +1479,6 @@ export class StudioUI {
     e.textOpacityOutput.textContent = `${opacityPercent}%`;
   }
 
-  _ensureTextSnapshot(layer) {
-    if (!this._textBefore || this._textBefore.layerId !== layer.id) {
-      this._textBefore = {
-        layerId: layer.id,
-        snapshot: layer.getTextSnapshot(),
-      };
-    }
-  }
-
   _readTextStyleFromControls(layer) {
     const e = this.elements;
     const currentStyle = layer.text?.style ?? { ...DEFAULT_TEXT_STYLE };
@@ -818,68 +1501,6 @@ export class StudioUI {
     }, currentStyle);
   }
 
-  _handleTextInput(event) {
-    const layer = this.layerManager.getActiveLayer();
-    if (!layer || layer.kind !== 'text') return;
-
-    const target = event.target;
-    if (!target || target.nodeType !== 1) return;
-
-    this._ensureTextSnapshot(layer);
-    const e = this.elements;
-
-    if (target === e.textContent) {
-      this.layerManager.setTextContent(
-        layer.id,
-        target.value.slice(0, MAX_TEXT_CONTENT_LENGTH),
-      );
-      if (target.value.length > MAX_TEXT_CONTENT_LENGTH) {
-        target.value = target.value.slice(0, MAX_TEXT_CONTENT_LENGTH);
-      }
-    } else if (target === e.textX) {
-      const nextX = clampTextPosition(target.value, this.layerManager.width, layer.text?.x ?? 0);
-      this.layerManager.setTextPosition(layer.id, nextX, layer.text?.y ?? 0);
-    } else if (target === e.textY) {
-      const nextY = clampTextPosition(target.value, this.layerManager.height, layer.text?.y ?? 0);
-      this.layerManager.setTextPosition(layer.id, layer.text?.x ?? 0, nextY);
-    } else {
-      const style = this._readTextStyleFromControls(layer);
-      this.layerManager.setTextStyle(layer.id, style);
-      if (target === e.textOpacity) {
-        e.textOpacityOutput.textContent = `${Math.round(Number(target.value))}%`;
-      }
-    }
-
-    this.renderer.requestComposite();
-    this._refreshActiveThumbnail(layer);
-  }
-
-  _handleTextChange(event) {
-    const layer = this.layerManager.getActiveLayer();
-    if (!layer || layer.kind !== 'text') return;
-
-    // Some controls (checkbox/select/color) may emit change without input;
-    // applying live first ensures the SVG model reflects the final value.
-    this._handleTextInput(event);
-
-    const before = this._textBefore?.snapshot ?? null;
-    const after = layer.getTextSnapshot();
-    this._textBefore = null;
-    if (!before || JSON.stringify(before) === JSON.stringify(after)) return;
-
-    this._applyCommand({
-      label: `テキストを変更: ${layer.name}`,
-      redo: () => {
-        this.layerManager.setText(layer.id, after);
-        this.renderer.requestComposite();
-      },
-      undo: () => {
-        this.layerManager.setText(layer.id, before);
-        this.renderer.requestComposite();
-      },
-    });
-  }
-
   _refreshActiveThumbnail(layer) {
     const thumbnail = this.elements.layerList.querySelector('.layer-row.active .layer-thumb');
     if (thumbnail) LayerManager.drawThumbnail(layer, thumbnail);
@@ -888,7 +1509,7 @@ export class StudioUI {
   /** Update X/Y fields live while a text drag is in progress. */
   updateTextPositionFields(position) {
     const layer = this.layerManager.getLayer(position.layerId);
-    if (!layer || layer.kind !== 'text') return;
+    if (!layer || layer.kind !== 'text' || layer.editLocked) return;
     if (position.layerId !== this.layerManager.activeLayerId) return;
 
     const e = this.elements;
@@ -908,6 +1529,73 @@ export class StudioUI {
       this._toastTimer = null;
       toast.classList.remove('show');
     }, 2600);
+  }
+
+  /** Bind dragging/keyboard navigation for the minimap visible-area rectangle. */
+  _bindMinimapNavigation() {
+    const overlay = this.elements.minimapViewport;
+    if (!overlay) return;
+
+    let drag = null;
+
+    overlay.addEventListener('pointerdown', (event) => {
+      if (event.button !== undefined && event.button !== 0) return;
+      if (event.isPrimary === false) return;
+      const rect = this.zoom.getVisibleRect();
+      drag = {
+        pointerId: event.pointerId,
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        startX0: rect.x0,
+        startY0: rect.y0,
+      };
+      try {
+        overlay.setPointerCapture(event.pointerId);
+      } catch {
+        // Synthetic pointer events may reject capture; overlay listeners still
+        // receive the stream in normal browser drags.
+      }
+      overlay.classList.add('dragging');
+      event.preventDefault();
+    });
+
+    overlay.addEventListener('pointermove', (event) => {
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      const canvasRect = this.elements.minimapCanvas.getBoundingClientRect();
+      if (canvasRect.width <= 0 || canvasRect.height <= 0) return;
+      const imageWidth = this.layerManager.width;
+      const imageHeight = this.layerManager.height;
+      const dx = ((event.clientX - drag.startClientX) / canvasRect.width) * imageWidth;
+      const dy = ((event.clientY - drag.startClientY) / canvasRect.height) * imageHeight;
+      this.zoom.scrollToRectTopLeft(drag.startX0 + dx, drag.startY0 + dy);
+      event.preventDefault();
+    });
+
+    const finishDrag = (event) => {
+      if (!drag || (event.pointerId !== undefined && event.pointerId !== drag.pointerId)) return;
+      drag = null;
+      overlay.classList.remove('dragging');
+    };
+    overlay.addEventListener('pointerup', finishDrag);
+    overlay.addEventListener('pointercancel', finishDrag);
+
+    overlay.addEventListener('keydown', (event) => {
+      const direction = {
+        ArrowLeft: [-1, 0],
+        ArrowRight: [1, 0],
+        ArrowUp: [0, -1],
+        ArrowDown: [0, 1],
+      }[event.key];
+      if (!direction) return;
+      event.preventDefault();
+      const rect = this.zoom.getVisibleRect();
+      const stepX = Math.max(1, rect.width / 10);
+      const stepY = Math.max(1, rect.height / 10);
+      this.zoom.scrollToRectTopLeft(
+        rect.x0 + direction[0] * stepX,
+        rect.y0 + direction[1] * stepY,
+      );
+    });
   }
 
   /* ------------------------------------------------------------------ */
@@ -992,6 +1680,60 @@ export class StudioUI {
       }
     });
 
+    // Backup download / upload: the downloaded JSON contains settings and the
+    // complete OPFS workspace (tabs, histories, raster and composite PNGs).
+    e.backupDownloadBtn.addEventListener('click', async () => {
+      e.backupDownloadBtn.disabled = true;
+      e.backupUploadBtn.disabled = true;
+      e.backupDownloadBtn.setAttribute('aria-busy', 'true');
+
+      try {
+        const result = await this.callbacks.exportBackup();
+        this.showToast(
+          result?.filename
+            ? `${result.filename} を保存しました`
+            : 'バックアップファイルを保存しました',
+        );
+      } catch (error) {
+        this.showToast(
+          error?.message || 'バックアップファイルの保存に失敗しました。',
+          { error: true },
+        );
+      } finally {
+        e.backupDownloadBtn.disabled = false;
+        e.backupUploadBtn.disabled = false;
+        e.backupDownloadBtn.removeAttribute('aria-busy');
+      }
+    });
+
+    e.backupUploadBtn.addEventListener('click', () => {
+      e.backupFileInput.click();
+    });
+
+    e.backupFileInput.addEventListener('change', async () => {
+      const file = e.backupFileInput.files?.[0] ?? null;
+      if (!file) return;
+
+      e.backupDownloadBtn.disabled = true;
+      e.backupUploadBtn.disabled = true;
+      e.backupUploadBtn.setAttribute('aria-busy', 'true');
+
+      try {
+        const result = await this.callbacks.importBackup({ file });
+        this.showToast(result?.message || 'バックアップを読み込みました');
+      } catch (error) {
+        this.showToast(
+          error?.message || 'バックアップファイルの読み込みに失敗しました。',
+          { error: true },
+        );
+      } finally {
+        e.backupFileInput.value = '';
+        e.backupDownloadBtn.disabled = false;
+        e.backupUploadBtn.disabled = false;
+        e.backupUploadBtn.removeAttribute('aria-busy');
+      }
+    });
+
     // Undo / redo buttons are routed through the app so drawing can be guarded.
     e.undoBtn.addEventListener('click', () => this.callbacks.undo());
     e.redoBtn.addEventListener('click', () => this.callbacks.redo());
@@ -999,7 +1741,9 @@ export class StudioUI {
     // Palette
     e.colorPicker.addEventListener('input', () => {
       this.palette.selectColor(e.colorPicker.value);
+      this.toneSelected = false;
       this.refreshPalette();
+      this._notifySettingsChanged();
     });
 
     e.addColorBtn.addEventListener('click', () => {
@@ -1007,7 +1751,51 @@ export class StudioUI {
       if (!added) return;
 
       this.refreshPalette();
+      this._notifySettingsChanged();
       this.showToast(`${added.name} をパレットへ追加しました`);
+    });
+
+    // Screen tone (two-color printing): selecting any tone control activates
+    // the tone as the current stroke style, leaving solid swatches intact.
+    e.toneForeground.addEventListener('input', () => {
+      this.tone = normalizeTone({ ...this.tone, foreground: e.toneForeground.value });
+      this.toneSelected = true;
+      this.refreshPalette();
+      this._notifySettingsChanged();
+    });
+
+    e.toneBackground.addEventListener('input', () => {
+      this.tone = normalizeTone({ ...this.tone, background: e.toneBackground.value });
+      this.toneSelected = true;
+      this.refreshPalette();
+      this._notifySettingsChanged();
+    });
+
+    e.toneDensity.addEventListener('input', () => {
+      this.tone = normalizeTone({ ...this.tone, density: Number(e.toneDensity.value) });
+      this.toneSelected = true;
+      this.refreshPalette();
+      this._notifySettingsChanged();
+    });
+
+    // Custom dot-grid tone settings dialog.
+    e.toneCustomOpen.addEventListener('click', () => this.openToneCustomDialog());
+    for (const input of [
+      e.toneCustomName,
+      e.toneCustomDotSize,
+      e.toneCustomSpacing,
+      e.toneCustomGradientStart,
+      e.toneCustomGradientEnd,
+      e.toneCustomGradientAngle,
+    ]) {
+      input.addEventListener('input', () => this._refreshToneCustomDialogPreview());
+    }
+    e.toneCustomCancel.addEventListener('click', () => {
+      if (e.toneCustomDialog.open) e.toneCustomDialog.close();
+    });
+    e.toneCustomAdd.addEventListener('click', () => this._addCustomToneFromDialog());
+    e.toneCustomDialog.addEventListener('click', (event) => {
+      if (event.target === e.toneCustomDialog) e.toneCustomDialog.close();
     });
 
     // Tools
@@ -1021,24 +1809,41 @@ export class StudioUI {
       button.addEventListener('click', () => this.setTool(tool));
     }
 
+    e.presetEditBtn.addEventListener('click', () => this.openPresetDialog());
+    e.presetTabBrush.addEventListener('click', () => this._showPresetDialogTool('brush'));
+    e.presetTabEraser.addEventListener('click', () => this._showPresetDialogTool('eraser'));
+    e.presetCancel.addEventListener('click', () => {
+      if (e.presetDialog.open) e.presetDialog.close();
+    });
+    e.presetSave.addEventListener('click', () => this._savePresetDialog());
+    e.presetDialog.addEventListener('click', (event) => {
+      if (event.target === e.presetDialog) e.presetDialog.close();
+    });
+
     e.brushSizeInput.addEventListener('input', () => {
       const numeric = Number(e.brushSizeInput.value);
       this.brushSize = clampBrushSize(numeric);
       this.refreshTools();
+      this._notifySettingsChanged();
     });
 
-    for (const chip of e.sizePresets.querySelectorAll('.chip-btn')) {
-      chip.addEventListener('click', () => {
-        const numeric = Number(chip.dataset.size);
-        if (!Number.isFinite(numeric)) return;
-        this.brushSize = clampBrushSize(numeric);
-        this.refreshTools();
-      });
-    }
+    // Zoom controls: slider and paired step/reset buttons.
+    e.zoomSlider.addEventListener('input', () => {
+      this.setZoom(Number(e.zoomSlider.value));
+    });
+    e.zoomOutBtn.addEventListener('click', () => this.setZoom(this.zoom.zoomBy(-ZOOM_STEP)));
+    e.zoomInBtn.addEventListener('click', () => this.setZoom(this.zoom.zoomBy(ZOOM_STEP)));
+    e.zoomResetBtn.addEventListener('click', () => this.setZoom(this.zoom.resetZoom()));
+
+    // Minimap visible-region rectangle: dragging scrolls directly, with no
+    // animation, and keyboard arrows give the same region navigation.
+    this._bindMinimapNavigation();
+
 
     e.colorBoundaryInput.addEventListener('input', () => {
       this.colorBoundary = clampColorBoundary(e.colorBoundaryInput.value);
       this.refreshTools();
+      this._notifySettingsChanged();
     });
 
     e.clearSelectionBtn.addEventListener('click', () => this._clearSelection());
@@ -1049,6 +1854,7 @@ export class StudioUI {
       if (!Number.isFinite(numeric)) return;
       this.selectionRotationAngle = clampSelectionRotation(numeric);
       this.refreshRotationControls();
+      this._notifySettingsChanged();
     });
     e.rotateSelectionBtn.addEventListener('click', () => {
       this.rotateSelection(e.selectionRotationInput.value);
@@ -1066,28 +1872,90 @@ export class StudioUI {
     // Layers
     e.addLayerBtn.addEventListener('click', () => this._addLayer());
     e.addTextLayerBtn.addEventListener('click', () => this._addTextLayer());
+    e.layerMoveModeBtn.addEventListener('click', () => {
+      this.setTool(this.currentTool === 'layer-move' ? 'brush' : 'layer-move');
+    });
     e.clearLayerBtn.addEventListener('click', () => this._clearActiveLayer());
 
     e.layerList.addEventListener('click', (event) => this._handleLayerClick(event));
-    e.layerList.addEventListener('focusin', (event) => this._handleLayerFocus(event));
-    e.layerList.addEventListener('pointerdown', (event) => this._handleLayerPointerDown(event));
-    e.layerList.addEventListener('input', (event) => this._handleLayerInput(event));
-    e.layerList.addEventListener('change', (event) => this._handleLayerChange(event));
 
-    // Text layer controls: input updates the SVG model live; change commits
-    // one history command for the edit so UNDO/REDO restores the full text state.
-    e.textControls.addEventListener('input', (event) => this._handleTextInput(event));
-    e.textControls.addEventListener('change', (event) => this._handleTextChange(event));
+    // Layer settings dialog: all non-inline settings are drafted there and
+    // committed together on save. Cancel simply discards the draft.
+    e.layerSettingsOpacity.addEventListener('input', () => this._renderLayerSettingsOpacityFields());
+    e.layerSettingsCancel.addEventListener('click', () => this._closeLayerSettingsDialog());
+    e.layerSettingsSave.addEventListener('click', () => this._saveLayerSettingsDialog());
+    e.layerSettingsDialog.addEventListener('close', () => {
+      this._layerSettingsLayerId = null;
+    });
+    e.layerSettingsDialog.addEventListener('click', (event) => {
+      if (event.target === e.layerSettingsDialog) this._closeLayerSettingsDialog();
+    });
 
-    // New-canvas dialog
+    // Text layer fields are read only when the layer settings dialog saves.
+    // Canvas drag still updates the hidden X/Y fields live through updateTextPositionFields.
+
+    // Image import dialog
+    e.imageImportBtn.addEventListener('click', () => this.openImageDialog());
+    e.imageCancel.addEventListener('click', () => {
+      this._resetImageDialog();
+      if (this.elements.imageDialog.open) this.elements.imageDialog.close();
+    });
+    e.imageDialog.addEventListener('close', () => this._resetImageDialog());
+    e.imageDialog.addEventListener('click', (event) => {
+      if (event.target === this.elements.imageDialog) {
+        this._resetImageDialog();
+        this.elements.imageDialog.close();
+      }
+    });
+    e.imageFileInput.addEventListener('change', () => this._refreshImageDialogMeta());
+    e.imageTarget.addEventListener('change', () => this._refreshImageDialogMeta());
+    e.imageConfirm.addEventListener('click', () => this._confirmImageImport());
+
+    // New-canvas preset dialog
     e.dialogCancel.addEventListener('click', () => this.elements.dialog.close());
     e.dialogConfirm.addEventListener('click', () => this._confirmNewCanvas());
     e.dialog.addEventListener('close', () => {
       this._pendingCanvas = null;
+      this._newCanvasDraftLayers = null;
     });
     e.dialog.addEventListener('click', (event) => {
       if (event.target === e.dialog) e.dialog.close();
     });
+
+    e.newSizePresets.addEventListener('click', (event) => {
+      const button = event.target.closest('.new-size-preset');
+      if (!button) return;
+      e.newCanvasWidth.value = button.dataset.width ?? '';
+      e.newCanvasHeight.value = button.dataset.height ?? '';
+      this._updateNewCanvasDescription();
+    });
+    for (const input of [e.newCanvasWidth, e.newCanvasHeight]) {
+      input.addEventListener('input', () => this._updateNewCanvasDescription());
+    }
+    e.newPresetAddLayer.addEventListener('click', () => {
+      if (!this._newCanvasDraftLayers) return;
+      const layers = this._newCanvasDraftLayers;
+      layers.unshift({
+        name: `レイヤー ${layers.length + 1}`,
+        blendMode: 'normal',
+        editLocked: false,
+        strokeColorLocked: false,
+        fixedColor: DEFAULT_LAYER_FIXED_COLOR,
+        fill: null,
+        imageFile: null,
+        imageName: '',
+      });
+      this._renderNewPresetLayerRows();
+      this._updateNewCanvasDescription();
+    });
+    e.newPresetReset.addEventListener('click', () => {
+      this._newCanvasDraftLayers = defaultNewCanvasLayers();
+      this._renderNewPresetLayerRows();
+      this._updateNewCanvasDescription();
+    });
+    e.newPresetLayerList.addEventListener('click', (event) => this._handleNewPresetListClick(event));
+    e.newPresetLayerList.addEventListener('input', (event) => this._handleNewPresetListInput(event));
+    e.newPresetLayerList.addEventListener('change', (event) => this._handleNewPresetListChange(event));
   }
 
   /* ------------------------------------------------------------------ */
@@ -1110,9 +1978,10 @@ export class StudioUI {
       height: validated.height,
     };
 
-    this.elements.dialogDescription.textContent =
-      `${validated.width} × ${validated.height} px の新しいキャンバスを作成します。` +
-      '現在の絵と履歴はリセットされます。';
+    this._newCanvasDraftLayers = cloneNewCanvasLayers(this.newCanvasPresetLayers);
+    this.elements.newCanvasWidth.value = String(validated.width);
+    this.elements.newCanvasHeight.value = String(validated.height);
+    this._renderNewCanvasDialog();
 
     if (typeof this.elements.dialog.showModal === 'function') {
       this.elements.dialog.showModal();
@@ -1123,24 +1992,639 @@ export class StudioUI {
     }
   }
 
-  _confirmNewCanvas() {
-    const pending = this._pendingCanvas;
-    this._pendingCanvas = null;
-    if (this.elements.dialog.open) this.elements.dialog.close();
+  _renderNewCanvasDialog() {
+    const e = this.elements;
+    e.newSizePresets.replaceChildren();
+    for (const preset of NEW_CANVAS_SIZE_PRESETS) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'chip-btn new-size-preset';
+      button.dataset.width = String(preset.width);
+      button.dataset.height = String(preset.height);
+      button.textContent = preset.label;
+      button.title = `${preset.label} px のサイズプリセット`;
+      e.newSizePresets.append(button);
+    }
+    this._renderNewPresetLayerRows();
+    this._updateNewCanvasDescription();
+  }
 
-    if (!pending) return;
+  _updateNewCanvasDescription() {
+    const width = Number(this.elements.newCanvasWidth.value);
+    const height = Number(this.elements.newCanvasHeight.value);
+    const layers = this._newCanvasDraftLayers?.length ?? 0;
+    const sizeText = Number.isInteger(width) && Number.isInteger(height)
+      ? `${width} × ${height} px`
+      : '指定サイズ';
+    this.elements.dialogDescription.textContent =
+      `${sizeText}・${layers}個のレイヤーで新しいキャンバスを作成します。` +
+      '現在の絵と履歴はリセットされます。';
+  }
+
+  _renderNewPresetLayerRows() {
+    const list = this.elements.newPresetLayerList;
+    const layers = this._newCanvasDraftLayers ?? [];
+    list.replaceChildren();
+
+    for (const [index, layer] of layers.entries()) {
+      const row = document.createElement('div');
+      row.className = 'new-preset-layer-row';
+      row.dataset.index = String(index);
+
+      const head = document.createElement('div');
+      head.className = 'new-layer-row-head';
+      const number = document.createElement('span');
+      number.className = 'new-layer-number';
+      number.textContent = String(index + 1);
+      number.title = '上から下の表示順';
+
+      const nameInput = document.createElement('input');
+      nameInput.type = 'text';
+      nameInput.className = 'new-layer-name';
+      nameInput.maxLength = MAX_NEW_LAYER_NAME_LENGTH;
+      nameInput.value = layer.name ?? '';
+      nameInput.setAttribute('aria-label', `レイヤープリセット ${index + 1} の名前`);
+
+      const actions = document.createElement('div');
+      actions.className = 'new-layer-actions';
+      const up = document.createElement('button');
+      up.type = 'button';
+      up.className = 'new-layer-move-btn';
+      up.dataset.newLayerAction = 'move-up';
+      up.textContent = '↑';
+      up.title = '上へ移動';
+      up.disabled = index === 0;
+      const down = document.createElement('button');
+      down.type = 'button';
+      down.className = 'new-layer-move-btn';
+      down.dataset.newLayerAction = 'move-down';
+      down.textContent = '↓';
+      down.title = '下へ移動';
+      down.disabled = index === layers.length - 1;
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'new-layer-remove-btn';
+      remove.dataset.newLayerAction = 'remove';
+      remove.textContent = '×';
+      remove.title = layers.length === 1 ? '最後のレイヤーは削除できません' : 'レイヤーを削除';
+      remove.disabled = layers.length === 1;
+      actions.append(up, down, remove);
+      head.append(number, nameInput, actions);
+
+      const fields = document.createElement('div');
+      fields.className = 'new-layer-fields';
+
+      const blendField = document.createElement('label');
+      blendField.className = 'new-layer-field';
+      blendField.append(document.createElement('span'));
+      blendField.firstElementChild.textContent = '重ねタイプ';
+      const blendSelect = document.createElement('select');
+      blendSelect.className = 'new-layer-blend';
+      for (const mode of LAYER_BLEND_MODES) {
+        const option = document.createElement('option');
+        option.value = mode.value;
+        option.textContent = mode.label;
+        blendSelect.append(option);
+      }
+      blendSelect.value = layer.blendMode ?? 'normal';
+      blendField.append(blendSelect);
+
+      const editLockField = document.createElement('label');
+      editLockField.className = 'new-layer-field new-layer-checkbox-field';
+      const editLockInput = document.createElement('input');
+      editLockInput.type = 'checkbox';
+      editLockInput.className = 'new-layer-edit-lock';
+      editLockInput.checked = Boolean(layer.editLocked);
+      editLockField.append(editLockInput, document.createElement('span'));
+      editLockField.lastElementChild.textContent = '編集ロック';
+
+      const colorLockField = document.createElement('label');
+      colorLockField.className = 'new-layer-field new-layer-checkbox-field';
+      const colorLockInput = document.createElement('input');
+      colorLockInput.type = 'checkbox';
+      colorLockInput.className = 'new-layer-fixed-color-lock';
+      colorLockInput.checked = Boolean(layer.strokeColorLocked);
+      colorLockField.append(colorLockInput, document.createElement('span'));
+      colorLockField.lastElementChild.textContent = '色固定';
+
+      const fixedColorField = document.createElement('label');
+      fixedColorField.className = 'new-layer-field new-layer-color-field';
+      fixedColorField.append(document.createElement('span'));
+      fixedColorField.firstElementChild.textContent = '固定色';
+      const fixedColorInput = document.createElement('input');
+      fixedColorInput.type = 'color';
+      fixedColorInput.className = 'new-layer-fixed-color';
+      fixedColorInput.value = layer.fixedColor ?? DEFAULT_LAYER_FIXED_COLOR;
+      fixedColorField.append(fixedColorInput);
+
+      const imageField = document.createElement('div');
+      imageField.className = 'new-layer-field new-layer-image-field';
+      imageField.append(document.createElement('span'));
+      imageField.firstElementChild.textContent = '初期読み込み画像';
+      const imageInput = document.createElement('input');
+      imageInput.type = 'file';
+      imageInput.className = 'new-layer-image-file';
+      imageInput.accept = 'image/*';
+      imageInput.setAttribute('aria-label', `レイヤープリセット ${index + 1} の初期画像`);
+      const imageMeta = document.createElement('div');
+      imageMeta.className = 'new-layer-image-meta';
+      const imageName = document.createElement('span');
+      imageName.className = 'new-layer-image-name';
+      imageName.textContent = layer.imageName || 'なし';
+      const clearImage = document.createElement('button');
+      clearImage.type = 'button';
+      clearImage.className = 'new-layer-image-clear';
+      clearImage.dataset.newLayerAction = 'clear-image';
+      clearImage.textContent = '画像を消す';
+      clearImage.hidden = !layer.imageFile;
+      imageMeta.append(imageName, clearImage);
+      imageField.append(imageInput, imageMeta);
+
+      fields.append(blendField, editLockField, colorLockField, fixedColorField, imageField);
+      row.append(head, fields);
+      list.append(row);
+    }
+  }
+
+  _handleNewPresetListClick(event) {
+    const action = event.target.closest('[data-new-layer-action]');
+    if (!action || !this._newCanvasDraftLayers) return;
+    const row = action.closest('.new-preset-layer-row');
+    if (!row) return;
+    const index = Number(row.dataset.index);
+    const layers = this._newCanvasDraftLayers;
+    const actionName = action.dataset.newLayerAction;
+
+    if (actionName === 'move-up' && index > 0) {
+      [layers[index - 1], layers[index]] = [layers[index], layers[index - 1]];
+      this._renderNewPresetLayerRows();
+      this._updateNewCanvasDescription();
+      return;
+    }
+    if (actionName === 'move-down' && index < layers.length - 1) {
+      [layers[index + 1], layers[index]] = [layers[index], layers[index + 1]];
+      this._renderNewPresetLayerRows();
+      this._updateNewCanvasDescription();
+      return;
+    }
+    if (actionName === 'remove' && layers.length > 1) {
+      layers.splice(index, 1);
+      this._renderNewPresetLayerRows();
+      this._updateNewCanvasDescription();
+      return;
+    }
+    if (actionName === 'clear-image') {
+      layers[index].imageFile = null;
+      layers[index].imageName = '';
+      this._renderNewPresetLayerRows();
+    }
+  }
+
+  _handleNewPresetListInput(event) {
+    const target = event.target;
+    if (!this._newCanvasDraftLayers) return;
+    const row = target.closest('.new-preset-layer-row');
+    if (!row) return;
+    const index = Number(row.dataset.index);
+    const layer = this._newCanvasDraftLayers[index];
+    if (!layer) return;
+
+    if (target.matches('.new-layer-name')) {
+      layer.name = target.value;
+    } else if (target.matches('.new-layer-fixed-color')) {
+      layer.fixedColor = normalizeHexColor(target.value, layer.fixedColor);
+    }
+  }
+
+  _handleNewPresetListChange(event) {
+    const target = event.target;
+    if (!this._newCanvasDraftLayers) return;
+    const row = target.closest('.new-preset-layer-row');
+    if (!row) return;
+    const index = Number(row.dataset.index);
+    const layer = this._newCanvasDraftLayers[index];
+    if (!layer) return;
+
+    if (target.matches('.new-layer-blend')) {
+      layer.blendMode = target.value;
+    } else if (target.matches('.new-layer-edit-lock')) {
+      layer.editLocked = Boolean(target.checked);
+    } else if (target.matches('.new-layer-fixed-color-lock')) {
+      layer.strokeColorLocked = Boolean(target.checked);
+    } else if (target.matches('.new-layer-fixed-color')) {
+      layer.fixedColor = normalizeHexColor(target.value, layer.fixedColor);
+    } else if (target.matches('.new-layer-image-file')) {
+      const file = target.files?.[0] ?? null;
+      layer.imageFile = file;
+      layer.imageName = file?.name ?? '';
+      const metaName = row.querySelector('.new-layer-image-name');
+      const clearButton = row.querySelector('.new-layer-image-clear');
+      if (metaName) metaName.textContent = layer.imageName || 'なし';
+      if (clearButton) clearButton.hidden = !file;
+    }
+  }
+
+  _readNewCanvasDialogPreset() {
+    const e = this.elements;
+    const width = Number(e.newCanvasWidth.value);
+    const height = Number(e.newCanvasHeight.value);
+    const validation = validateCanvasSize(width, height);
+    if (!validation.valid) {
+      this.showToast(validation.error, { error: true });
+      return null;
+    }
+
+    const layers = this._newCanvasDraftLayers ?? [];
+    if (!layers.length) {
+      this.showToast('レイヤープリセットは1個以上必要です。', { error: true });
+      return null;
+    }
+
+    const topLayers = [];
+    for (const [index, layer] of layers.entries()) {
+      const name = String(layer.name ?? '').trim();
+      if (!name || name.length > MAX_NEW_LAYER_NAME_LENGTH) {
+        this.showToast(
+          `レイヤー ${index + 1} の名前は1〜${MAX_NEW_LAYER_NAME_LENGTH}文字で入力してください。`,
+          { error: true },
+        );
+        return null;
+      }
+      const blendMode = layer.blendMode ?? 'normal';
+      if (!LAYER_BLEND_MODES.some((mode) => mode.value === blendMode)) {
+        this.showToast(`レイヤー ${index + 1} の重ねタイプが不正です。`, { error: true });
+        return null;
+      }
+      const fixedColorRaw = String(layer.fixedColor ?? '');
+      if (!/^#[0-9a-fA-F]{6}$/.test(fixedColorRaw)) {
+        this.showToast(`レイヤー ${index + 1} の固定色が不正です。`, { error: true });
+        return null;
+      }
+
+      topLayers.push({
+        name,
+        blendMode,
+        editLocked: Boolean(layer.editLocked),
+        strokeColorLocked: Boolean(layer.strokeColorLocked),
+        fixedColor: normalizeHexColor(fixedColorRaw),
+        fill: layer.fill ?? null,
+        imageFile: layer.imageFile ?? null,
+        imageName: layer.imageName ?? '',
+      });
+    }
+
+    // The dialog lists layers top-to-bottom; LayerManager.applyProfile expects
+    // bottom-to-top order.
+    const bottomToTop = [...topLayers].reverse().map((layer) => ({
+      name: layer.name,
+      blendMode: layer.blendMode,
+      editLocked: layer.editLocked,
+      strokeColorLocked: layer.strokeColorLocked,
+      fixedColor: layer.fixedColor,
+      fill: layer.fill,
+      initialImageFile: layer.imageFile,
+      initialImageName: layer.imageName,
+    }));
+
+    return {
+      width: validation.width,
+      height: validation.height,
+      layers: bottomToTop,
+      presetLayers: topLayers,
+    };
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Image import dialog                                                */
+  /* ------------------------------------------------------------------ */
+
+  openImageDialog() {
+    this._resetImageDialog();
+    if (typeof this.elements.imageDialog.showModal === 'function') {
+      this.elements.imageDialog.showModal();
+    }
+  }
+
+  _resetImageDialog() {
+    const e = this.elements;
+    e.imageFileInput.value = '';
+    e.imageTarget.value = 'new-layer';
+    e.imageMeta.textContent = '画像ファイルを選択してください。';
+    e.imageHint.textContent =
+      '新しいレイヤーは透明で作成され、画像を中央に配置します。選択中の描画レイヤーへ重ねる／置き換える場合は、そのレイヤーが編集ロック中だと読み込めません。';
+    e.imageConfirm.disabled = true;
+    e.imageConfirm.removeAttribute('aria-busy');
+  }
+
+  _refreshImageDialogMeta() {
+    const e = this.elements;
+    const file = e.imageFileInput.files?.[0] ?? null;
+    e.imageConfirm.disabled = !file;
+
+    if (!file) {
+      e.imageMeta.textContent = '画像ファイルを選択してください。';
+      e.imageHint.textContent =
+        '新しいレイヤーは透明で作成され、画像を中央に配置します。選択中の描画レイヤーへ重ねる／置き換える場合は、そのレイヤーが編集ロック中だと読み込めません。';
+      return;
+    }
+
+    const sizeLabel = formatImageFileSize(file.size);
+    const destinationLabel = e.imageTarget.selectedOptions?.[0]?.textContent ?? e.imageTarget.value;
+    e.imageMeta.textContent =
+      `${file.name || '画像'}${sizeLabel ? `（${sizeLabel}）` : ''} → ${destinationLabel}`;
+
+    const target = e.imageTarget.value;
+    if (target === 'new-layer') {
+      const active = this.layerManager.getActiveLayer();
+      e.imageHint.textContent = active
+        ? `選択中の「${active.name}」の直上に透明な描画レイヤーを作成し、画像を中央に配置します。`
+        : '透明な描画レイヤーを作成し、画像を中央に配置します。';
+      return;
+    }
+
+    const active = this.layerManager.getActiveLayer();
+    if (!active) {
+      e.imageHint.textContent = '画像を読み込む選択レイヤーがありません。';
+      return;
+    }
+    if (active.kind !== 'paint') {
+      e.imageHint.textContent =
+        `選択中の「${active.name}」はテキストレイヤーです。描画レイヤーを選択してください。`;
+      return;
+    }
+    if (active.editLocked) {
+      e.imageHint.textContent =
+        `選択中の「${active.name}」は編集ロック中です。ロックを解除してから読み込んでください。`;
+      return;
+    }
+
+    e.imageHint.textContent = target === 'active-overlay'
+      ? `選択中の描画レイヤー「${active.name}」の既存の画素の上へ画像を重ねます。`
+      : `選択中の描画レイヤー「${active.name}」の画素を画像で置き換えます（UNDOで戻せます）。`;
+  }
+
+  async _confirmImageImport() {
+    const e = this.elements;
+    const file = e.imageFileInput.files?.[0] ?? null;
+    if (!file) {
+      this.showToast('画像ファイルを選択してください。', { error: true });
+      return;
+    }
+
+    const target = e.imageTarget.value;
+    e.imageConfirm.disabled = true;
+    e.imageConfirm.setAttribute('aria-busy', 'true');
 
     try {
-      this.callbacks.newCanvas(pending);
+      const result = await this.callbacks.importImage({ file, target });
+      if (e.imageDialog.open) e.imageDialog.close();
       this.refreshAll();
-      this.showToast(`${pending.width} × ${pending.height} px のキャンバスを作成しました`);
+      this.showToast(result?.message || '画像を読み込みました');
     } catch (error) {
-      console.error(error);
+      this.showToast(
+        error?.message || '画像の読み込みに失敗しました。',
+        { error: true },
+      );
+    } finally {
+      e.imageConfirm.removeAttribute('aria-busy');
+      if (e.imageDialog.open) this._refreshImageDialogMeta();
+    }
+  }
+
+  async _confirmNewCanvas() {
+    const preset = this._readNewCanvasDialogPreset();
+    if (!preset) return;
+
+    const confirm = this.elements.dialogConfirm;
+    confirm.disabled = true;
+    confirm.setAttribute('aria-busy', 'true');
+
+    try {
+      await this.callbacks.newCanvas(preset);
+      this.newCanvasPresetLayers = cloneNewCanvasLayers(preset.presetLayers);
+      if (this.elements.dialog.open) this.elements.dialog.close();
+      this.refreshAll();
+      this._notifySettingsChanged();
+      this.showToast(`${preset.width} × ${preset.height} px のキャンバスを作成しました`);
+    } catch (error) {
       this.showToast(
         error?.message || '新しいキャンバスの作成に失敗しました。',
         { error: true },
       );
+    } finally {
+      confirm.disabled = false;
+      confirm.removeAttribute('aria-busy');
     }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Editable brush/eraser presets                                      */
+  /* ------------------------------------------------------------------ */
+
+  openPresetDialog() {
+    this._presetDialogTool = this.currentTool === 'eraser' ? 'eraser' : 'brush';
+    this._presetDialogDraft = {
+      brush: clonePresets(this.brushPresets),
+      eraser: clonePresets(this.eraserPresets),
+    };
+    this._renderPresetDialog();
+    if (typeof this.elements.presetDialog.showModal === 'function') {
+      this.elements.presetDialog.showModal();
+    }
+  }
+
+  _showPresetDialogTool(tool) {
+    if (tool !== 'brush' && tool !== 'eraser') return;
+    this._presetDialogTool = tool;
+    this._renderPresetDialog();
+  }
+
+  _renderPresetDialog() {
+    const e = this.elements;
+    const tool = this._presetDialogTool;
+    e.presetTabBrush.setAttribute('aria-selected', String(tool === 'brush'));
+    e.presetTabEraser.setAttribute('aria-selected', String(tool === 'eraser'));
+    const draft = this._presetDialogDraft[tool];
+    e.presetSettingList.replaceChildren();
+
+    for (const [index, preset] of draft.entries()) {
+      const row = document.createElement('div');
+      row.className = 'preset-setting-row';
+      row.dataset.presetIndex = String(index);
+
+      const nameField = document.createElement('label');
+      nameField.className = 'preset-setting-field';
+      nameField.append(document.createElement('span'));
+      nameField.firstElementChild.textContent = '名前';
+      const nameInput = document.createElement('input');
+      nameInput.type = 'text';
+      nameInput.className = 'preset-setting-name';
+      nameInput.maxLength = 24;
+      nameInput.value = preset.name;
+      nameInput.autocomplete = 'off';
+      nameInput.setAttribute('aria-label', `${tool === 'eraser' ? '消しゴム' : 'ブラシ'}プリセット ${index + 1} の名前`);
+      nameField.append(nameInput);
+
+      const sizeField = document.createElement('label');
+      sizeField.className = 'preset-setting-field';
+      sizeField.append(document.createElement('span'));
+      sizeField.firstElementChild.textContent = 'サイズ (px)';
+      const sizeLine = document.createElement('div');
+      sizeLine.className = 'preset-size-line';
+      const sizeInput = document.createElement('input');
+      sizeInput.type = 'range';
+      sizeInput.className = 'preset-setting-size';
+      sizeInput.min = '1';
+      sizeInput.max = '128';
+      sizeInput.step = '1';
+      sizeInput.value = String(preset.size);
+      sizeInput.setAttribute('aria-label', `${tool === 'eraser' ? '消しゴム' : 'ブラシ'}プリセット ${index + 1} のサイズ`);
+      const sizeOutput = document.createElement('output');
+      sizeOutput.className = 'preset-size-output';
+      sizeOutput.textContent = `${preset.size}px`;
+      sizeLine.append(sizeInput, sizeOutput);
+      sizeField.append(sizeLine);
+
+      const colorField = document.createElement('label');
+      colorField.className = 'preset-setting-field';
+      colorField.append(document.createElement('span'));
+      colorField.firstElementChild.textContent = '色';
+      const colorLine = document.createElement('div');
+      colorLine.className = 'preset-color-line';
+      const colorInput = document.createElement('input');
+      colorInput.type = 'color';
+      colorInput.className = 'preset-setting-color';
+      colorInput.value = preset.color;
+      colorInput.setAttribute('aria-label', `${tool === 'eraser' ? '消しゴム' : 'ブラシ'}プリセット ${index + 1} の色`);
+      const colorOutput = document.createElement('output');
+      colorOutput.className = 'preset-color-output';
+      colorOutput.textContent = preset.color.toUpperCase();
+      colorLine.append(colorInput, colorOutput);
+      colorField.append(colorLine);
+
+      nameInput.addEventListener('input', () => {
+        draft[index].name = nameInput.value;
+      });
+      sizeInput.addEventListener('input', () => {
+        const size = Math.max(1, Math.min(128, Math.round(Number(sizeInput.value) || 1)));
+        draft[index].size = size;
+        sizeOutput.textContent = `${size}px`;
+      });
+      colorInput.addEventListener('input', () => {
+        draft[index].color = normalizeHexColor(colorInput.value, draft[index].color);
+        colorOutput.textContent = draft[index].color.toUpperCase();
+      });
+
+      row.append(nameField, sizeField, colorField);
+      e.presetSettingList.append(row);
+    }
+  }
+
+  _savePresetDialog() {
+    let brush;
+    let eraser;
+    try {
+      brush = normalizeBrushPresets(this._presetDialogDraft.brush, { strict: true });
+      eraser = normalizeEraserPresets(this._presetDialogDraft.eraser, { strict: true });
+    } catch (error) {
+      this.showToast(error.message, { error: true });
+      return;
+    }
+
+    this.brushPresets = brush;
+    this.eraserPresets = eraser;
+    if (this.elements.presetDialog.open) this.elements.presetDialog.close();
+    this.refreshTools();
+    this._notifySettingsChanged();
+    this.showToast('ブラシ・消しゴムのプリセットを保存しました');
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Custom screen-tone settings                                          */
+  /* ------------------------------------------------------------------ */
+
+  _setToneCustomDialogFields(custom) {
+    const e = this.elements;
+    e.toneCustomName.value = custom.name;
+    e.toneCustomDotSize.value = String(custom.dotSize);
+    e.toneCustomDotSizeOutput.textContent = `${custom.dotSize}px`;
+    e.toneCustomSpacing.value = String(custom.spacing);
+    e.toneCustomSpacingOutput.textContent = `${custom.spacing}px`;
+    e.toneCustomGradientStart.value = String(custom.gradientStart);
+    e.toneCustomGradientStartOutput.textContent = `${custom.gradientStart}%`;
+    e.toneCustomGradientEnd.value = String(custom.gradientEnd);
+    e.toneCustomGradientEndOutput.textContent = `${custom.gradientEnd}%`;
+    e.toneCustomGradientAngle.value = String(custom.gradientAngle);
+    e.toneCustomGradientAngleOutput.textContent = `${custom.gradientAngle}°`;
+  }
+
+  _readToneCustomDialogFields() {
+    const e = this.elements;
+    return {
+      name: e.toneCustomName.value,
+      dotSize: Number(e.toneCustomDotSize.value),
+      spacing: Number(e.toneCustomSpacing.value),
+      gradientStart: Number(e.toneCustomGradientStart.value),
+      gradientEnd: Number(e.toneCustomGradientEnd.value),
+      gradientAngle: Number(e.toneCustomGradientAngle.value),
+    };
+  }
+
+  _refreshToneCustomDialogPreview() {
+    const e = this.elements;
+    const raw = this._readToneCustomDialogFields();
+    e.toneCustomDotSizeOutput.textContent = `${raw.dotSize}px`;
+    e.toneCustomSpacingOutput.textContent = `${raw.spacing}px`;
+    e.toneCustomGradientStartOutput.textContent = `${raw.gradientStart}%`;
+    e.toneCustomGradientEndOutput.textContent = `${raw.gradientEnd}%`;
+    e.toneCustomGradientAngleOutput.textContent = `${raw.gradientAngle}°`;
+
+    const custom = normalizeCustomTone(raw, { strict: false });
+    const previewTone = normalizeTone({
+      pattern: TONE_CUSTOM_PATTERN,
+      density: this.tone.density,
+      foreground: this.tone.foreground,
+      background: this.tone.background,
+      custom,
+    });
+    renderTonePreviewCanvas(e.toneCustomPreview, previewTone);
+  }
+
+  /** Open the settings dialog for a new user-defined dot-grid tone. */
+  openToneCustomDialog() {
+    const defaults = normalizeCustomTone({
+      ...DEFAULT_CUSTOM_TONE,
+      name: `自作${this.customTones.length + 1}`,
+    });
+    this._setToneCustomDialogFields(defaults);
+    this._refreshToneCustomDialogPreview();
+
+    const dialog = this.elements.toneCustomDialog;
+    if (typeof dialog.showModal === 'function') {
+      dialog.showModal();
+    }
+  }
+
+  _addCustomToneFromDialog() {
+    let custom;
+    try {
+      custom = normalizeCustomTone(this._readToneCustomDialogFields(), {
+        strict: true,
+        prefix: 'profile.tone.custom',
+      });
+    } catch (error) {
+      this.showToast(error.message, { error: true });
+      return;
+    }
+
+    if (this.customTones.some((entry) => entry.name === custom.name)) {
+      this.showToast(`同名の自作トーン「${custom.name}」が既にあります。`, { error: true });
+      return;
+    }
+
+    this.setCustomTone(custom);
+    if (this.elements.toneCustomDialog.open) this.elements.toneCustomDialog.close();
+    this.showToast(`${custom.name} をパレットへ追加しました`);
   }
 
   /* ------------------------------------------------------------------ */
@@ -1158,6 +2642,7 @@ export class StudioUI {
   _selectLayer(id) {
     if (!this.layerManager.selectLayer(id)) return;
 
+    this.callbacks.activeLayerChanged?.();
     const activeId = this.layerManager.activeLayerId;
     for (const row of this.elements.layerList.children) {
       if (row.classList.contains('layer-row')) {
@@ -1192,6 +2677,11 @@ export class StudioUI {
         return;
       }
 
+      if (actionName === 'settings') {
+        this.openLayerSettings(id);
+        return;
+      }
+
       if (actionName === 'delete') {
         if (action.disabled) return;
         this._deleteLayer(id);
@@ -1222,198 +2712,215 @@ export class StudioUI {
     if (row) this._selectLayer(row.dataset.layerId);
   }
 
-  _handleLayerFocus(event) {
-    if (!event.target.matches('input, select')) return;
+  /* ------------------------------------------------------------------ */
+  /* Layer settings sub-screen                                            */
+  /* ------------------------------------------------------------------ */
 
-    const row = event.target.closest('.layer-row');
-    if (!row) return;
+  openLayerSettings(id) {
+    const layer = this.layerManager.getLayer(id);
+    if (!layer) return;
 
-    const id = row.dataset.layerId;
     this._selectLayer(id);
+
+    const e = this.elements;
+    this._layerSettingsLayerId = id;
+    e.layerSettingsTitle.textContent = `レイヤー設定: ${layer.name}`;
+    e.layerSettingsTarget.textContent = `対象: ${layer.name}`;
+    e.layerSettingsKind.textContent = layer.kind === 'text' ? 'テキストレイヤー' : '描画レイヤー';
+    e.layerSettingsName.value = layer.name;
+    e.layerSettingsBlend.value = layer.blendMode;
+
+    const opaquePercent = Math.round(layer.opacity * 100);
+    e.layerSettingsOpacity.value = String(opaquePercent);
+    e.layerSettingsOpacityOutput.textContent = `${opaquePercent}%`;
+    e.layerSettingsTransparency.textContent = `透明 ${100 - opaquePercent}%`;
+
+    e.layerSettingsEditLock.checked = layer.editLocked;
+    e.layerSettingsPaintFields.hidden = layer.kind !== 'paint';
+    if (layer.kind === 'paint') {
+      e.layerSettingsColorLock.checked = layer.strokeColorLocked;
+      e.layerSettingsFixedColor.value = layer.fixedColor;
+    } else {
+      e.layerSettingsColorLock.checked = false;
+      e.layerSettingsFixedColor.value = DEFAULT_LAYER_FIXED_COLOR;
+    }
+
+    // Text controls reuse the same IDs and are populated from the active layer.
+    this.refreshTextControls();
+
+    if (typeof e.layerSettingsDialog.showModal === 'function') {
+      e.layerSettingsDialog.showModal();
+    } else {
+      e.layerSettingsDialog.setAttribute('open', '');
+    }
+  }
+
+  _closeLayerSettingsDialog() {
+    const dialog = this.elements.layerSettingsDialog;
+    if (dialog.open) dialog.close();
+    else dialog.removeAttribute('open');
+    this._layerSettingsLayerId = null;
+  }
+
+  _renderLayerSettingsOpacityFields() {
+    const e = this.elements;
+    const numeric = Number(e.layerSettingsOpacity.value);
+    const opaquePercent = Number.isFinite(numeric)
+      ? Math.max(0, Math.min(100, Math.round(numeric)))
+      : 100;
+    e.layerSettingsOpacityOutput.textContent = `${opaquePercent}%`;
+    e.layerSettingsTransparency.textContent = `透明 ${100 - opaquePercent}%`;
+  }
+
+  _saveLayerSettingsDialog() {
+    const id = this._layerSettingsLayerId;
     const layer = this.layerManager.getLayer(id);
     if (!layer) return;
 
-    if (event.target.matches('.layer-opacity')) {
-      this._opacityBefore.set(id, layer.opacity);
-    }
-    if (event.target.matches('.layer-fixed-color')) {
-      this._fixedColorBefore.set(id, layer.fixedColor);
-    }
-  }
-
-  _handleLayerPointerDown(event) {
-    const slider = event.target.closest('.layer-opacity');
-    if (slider) {
-      const id = slider.dataset.layerId;
-      const layer = this.layerManager.getLayer(id);
-      if (layer) this._opacityBefore.set(id, layer.opacity);
-    }
-
-    const colorInput = event.target.closest('.layer-fixed-color');
-    if (colorInput) {
-      const id = colorInput.dataset.layerId;
-      const layer = this.layerManager.getLayer(id);
-      if (layer) this._fixedColorBefore.set(id, layer.fixedColor);
-    }
-  }
-
-  _handleLayerInput(event) {
-    const slider = event.target.closest('.layer-opacity');
-    if (slider) {
-      const id = slider.dataset.layerId;
-      const layer = this.layerManager.getLayer(id);
-      if (!layer) return;
-
-      const opacity = clampOpacityPercent(Number(slider.value));
-      this.layerManager.setOpacity(id, opacity);
-
-      const opaquePercent = Math.round(opacity * 100);
-      const transparentPercent = 100 - opaquePercent;
-      const row = slider.closest('.layer-row');
-      const valueLabel = row?.querySelector('.opacity-value');
-      const transparencyLabel = row?.querySelector('.transparency-value');
-      if (valueLabel) valueLabel.textContent = `${opaquePercent}%`;
-      if (transparencyLabel) transparencyLabel.textContent = `透明 ${transparentPercent}%`;
-      slider.title = `不透明度 ${opaquePercent}% / 透明度 ${transparentPercent}%`;
-
-      // Live thumbnail alpha as well as the composite reflect the opacity.
-      const thumbnail = row?.querySelector('.layer-thumb');
-      if (thumbnail) {
-        LayerManager.drawThumbnail(layer, thumbnail);
-        thumbnail.title = `${layer.name} のプレビュー（不透明度 ${opaquePercent}% / 透明度 ${transparentPercent}%）`;
-      }
-
-      this.renderer.requestComposite();
+    const e = this.elements;
+    const nextName = String(e.layerSettingsName.value ?? '').trim();
+    if (nextName.length < 1 || nextName.length > 40) {
+      this.showToast('レイヤー名は1〜40文字で入力してください。', { error: true });
       return;
     }
 
-    const colorInput = event.target.closest('.layer-fixed-color');
-    if (colorInput) {
-      const id = colorInput.dataset.layerId;
-      const layer = this.layerManager.getLayer(id);
-      if (!layer) return;
-
-      const next = normalizeHexColor(colorInput.value, layer.fixedColor);
-      if (next === layer.fixedColor) return;
-
-      if (!this._fixedColorBefore.has(id)) {
-        this._fixedColorBefore.set(id, layer.fixedColor);
-      }
-      this.layerManager.setFixedColor(id, next);
-      if (id === this.layerManager.activeLayerId) this.refreshStrokeRule();
+    const rawOpacity = Number(e.layerSettingsOpacity.value);
+    if (!Number.isInteger(rawOpacity) || rawOpacity < 0 || rawOpacity > 100) {
+      this.showToast('不透明度は0〜100%の整数で指定してください。', { error: true });
+      return;
     }
-  }
+    const nextOpacity = rawOpacity / 100;
 
-  _handleLayerChange(event) {
-    const nameInput = event.target.closest('.layer-name');
-    if (nameInput) {
-      this._commitLayerName(nameInput);
+    const nextBlendMode = e.layerSettingsBlend.value;
+    if (!LAYER_BLEND_MODES.some((mode) => mode.value === nextBlendMode)) {
+      this.showToast('合成モードが不正です。', { error: true });
       return;
     }
 
-    const lockCheckbox = event.target.closest('.layer-lock-color');
-    if (lockCheckbox) {
-      const id = lockCheckbox.dataset.layerId;
-      const layer = this.layerManager.getLayer(id);
-      if (!layer) return;
+    const nextEditLocked = Boolean(e.layerSettingsEditLock.checked);
+    const nextStrokeColorLocked = layer.kind === 'paint'
+      ? Boolean(e.layerSettingsColorLock.checked)
+      : layer.strokeColorLocked;
+    const nextFixedColor = layer.kind === 'paint'
+      ? normalizeHexColor(e.layerSettingsFixedColor.value, layer.fixedColor)
+      : layer.fixedColor;
 
-      this._selectLayer(id);
-      const nextLocked = Boolean(lockCheckbox.checked);
-      if (nextLocked === layer.strokeColorLocked) return;
+    let nextText = null;
+    let beforeText = null;
+    if (layer.kind === 'text') {
+      beforeText = layer.getTextSnapshot();
+      const model = layer.text ?? { content: '', x: 0, y: 0, style: { ...DEFAULT_TEXT_STYLE } };
+      nextText = {
+        content: String(e.textContent.value ?? '').slice(0, MAX_TEXT_CONTENT_LENGTH),
+        x: clampTextPosition(e.textX.value, this.layerManager.width, model.x ?? 0),
+        y: clampTextPosition(e.textY.value, this.layerManager.height, model.y ?? 0),
+        style: this._readTextStyleFromControls(layer),
+      };
+    }
 
-      lockCheckbox.closest('.layer-color-lock')?.classList.toggle('locked', nextLocked);
-      this._applyCommand({
-        label: nextLocked
+    const nameChanged = nextName !== layer.name;
+    const blendChanged = nextBlendMode !== layer.blendMode;
+    const opacityChanged = Math.abs(nextOpacity - layer.opacity) > 1e-6;
+    const editLockChanged = nextEditLocked !== layer.editLocked;
+    const strokeLockChanged = layer.kind === 'paint'
+      && nextStrokeColorLocked !== layer.strokeColorLocked;
+    const fixedColorChanged = layer.kind === 'paint'
+      && nextFixedColor !== layer.fixedColor;
+    const textChanged = layer.kind === 'text'
+      && JSON.stringify(beforeText) !== JSON.stringify(nextText);
+
+    if (layer.kind === 'text' && layer.editLocked && textChanged) {
+      this.showToast('編集ロック中のテキストレイヤーではテキスト設定を変更できません。', { error: true });
+      return;
+    }
+
+    const changedCount = [
+      nameChanged,
+      blendChanged,
+      opacityChanged,
+      editLockChanged,
+      strokeLockChanged,
+      fixedColorChanged,
+      textChanged,
+    ].filter(Boolean).length;
+
+    if (changedCount === 0) {
+      this._closeLayerSettingsDialog();
+      return;
+    }
+
+    let label;
+    if (changedCount === 1) {
+      if (nameChanged) label = `名前を変更: ${layer.name} → ${nextName}`;
+      else if (blendChanged) {
+        const labelValue = LAYER_BLEND_MODES.find((mode) => mode.value === nextBlendMode)?.label
+          ?? nextBlendMode;
+        label = `合成モードを変更: ${layer.name} → ${labelValue}`;
+      } else if (opacityChanged) label = `不透明度を変更: ${layer.name}`;
+      else if (editLockChanged) {
+        label = nextEditLocked ? `編集をロック: ${layer.name}` : `編集ロックを解除: ${layer.name}`;
+      } else if (strokeLockChanged) {
+        label = nextStrokeColorLocked
           ? `ストローク色を固定: ${layer.name}`
-          : `ストローク色の固定を解除: ${layer.name}`,
-        redo: () => this.layerManager.setStrokeColorLocked(id, nextLocked),
-        undo: () => this.layerManager.setStrokeColorLocked(id, !nextLocked),
-      });
-      return;
+          : `ストローク色の固定を解除: ${layer.name}`;
+      } else if (fixedColorChanged) label = `固定色を変更: ${layer.name}`;
+      else label = `テキストを変更: ${layer.name}`;
+    } else {
+      label = `レイヤー設定を変更: ${layer.name}`;
     }
 
-    const blendSelect = event.target.closest('.layer-blend');
-    if (blendSelect) {
-      const id = blendSelect.dataset.layerId;
-      const layer = this.layerManager.getLayer(id);
-      if (!layer) return;
+    const originalName = layer.name;
+    const originalBlendMode = layer.blendMode;
+    const originalOpacity = layer.opacity;
+    const originalEditLocked = layer.editLocked;
+    const originalStrokeColorLocked = layer.strokeColorLocked;
+    const originalFixedColor = layer.fixedColor;
 
-      this._selectLayer(id);
-      const previousMode = layer.blendMode;
-      const nextMode = blendSelect.value;
-      if (nextMode === previousMode) return;
+    const applySettings = ({
+      name,
+      blendMode,
+      opacity,
+      editLocked,
+      strokeColorLocked,
+      fixedColor,
+      text,
+    }) => {
+      this.layerManager.setName(id, name);
+      this.layerManager.setBlendMode(id, blendMode);
+      this.layerManager.setOpacity(id, opacity);
+      this.layerManager.setEditLocked(id, editLocked);
+      if (layer.kind === 'paint') {
+        this.layerManager.setStrokeColorLocked(id, strokeColorLocked);
+        this.layerManager.setFixedColor(id, fixedColor);
+      }
+      if (layer.kind === 'text' && text) {
+        this.layerManager.setText(id, text);
+      }
+    };
 
-      this._applyCommand({
-        label: `合成モードを変更: ${layer.name} → ${LAYER_BLEND_MODES.find((mode) => mode.value === nextMode)?.label ?? nextMode}`,
-        redo: () => this.layerManager.setBlendMode(id, nextMode),
-        undo: () => this.layerManager.setBlendMode(id, previousMode),
-      });
-      return;
-    }
-
-    const colorInput = event.target.closest('.layer-fixed-color');
-    if (colorInput) {
-      const id = colorInput.dataset.layerId;
-      const layer = this.layerManager.getLayer(id);
-      if (!layer) return;
-
-      const before = this._fixedColorBefore.get(id) ?? layer.fixedColor;
-      this._fixedColorBefore.delete(id);
-      const after = normalizeHexColor(colorInput.value, layer.fixedColor);
-      if (before === after) return;
-
-      this.layerManager.setFixedColor(id, after);
-      this._applyCommand({
-        label: `固定色を変更: ${layer.name}`,
-        redo: () => this.layerManager.setFixedColor(id, after),
-        undo: () => this.layerManager.setFixedColor(id, before),
-      });
-      return;
-    }
-
-    const slider = event.target.closest('.layer-opacity');
-    if (!slider) return;
-
-    const id = slider.dataset.layerId;
-    const layer = this.layerManager.getLayer(id);
-    if (!layer) return;
-
-    const before = this._opacityBefore.get(id) ?? layer.opacity;
-    const newOpacity = layer.opacity;
-    this._opacityBefore.delete(id);
-
-    if (Math.abs(before - newOpacity) < 1e-6) return;
-
+    this._closeLayerSettingsDialog();
     this._applyCommand({
-      label: `不透明度を変更: ${layer.name}`,
-      redo: () => this.layerManager.setOpacity(id, newOpacity),
-      undo: () => this.layerManager.setOpacity(id, before),
+      label,
+      redo: () => applySettings({
+        name: nextName,
+        blendMode: nextBlendMode,
+        opacity: nextOpacity,
+        editLocked: nextEditLocked,
+        strokeColorLocked: nextStrokeColorLocked,
+        fixedColor: nextFixedColor,
+        text: nextText,
+      }),
+      undo: () => applySettings({
+        name: originalName,
+        blendMode: originalBlendMode,
+        opacity: originalOpacity,
+        editLocked: originalEditLocked,
+        strokeColorLocked: originalStrokeColorLocked,
+        fixedColor: originalFixedColor,
+        text: beforeText,
+      }),
     });
-  }
-
-  _commitLayerName(nameInput) {
-    const id = nameInput.dataset.layerId;
-    const layer = this.layerManager.getLayer(id);
-    if (!layer) return;
-
-    const original = layer.name;
-    const next = nameInput.value.trim();
-
-    if (!next) {
-      nameInput.value = original;
-      return;
-    }
-
-    if (next === original) {
-      nameInput.value = original;
-      return;
-    }
-
-    this._applyCommand({
-      label: `名前を変更: ${original} → ${next}`,
-      redo: () => this.layerManager.setName(id, next),
-      undo: () => this.layerManager.setName(id, original),
-    });
+    this.showToast('レイヤー設定を保存しました');
   }
 
   _addTextLayer() {
@@ -1499,6 +3006,10 @@ export class StudioUI {
   _clearActiveLayer() {
     const layer = this.layerManager.getActiveLayer();
     if (!layer) return;
+    if (layer.editLocked) {
+      this.showToast('編集ロック中のレイヤーは消去できません。ロックを解除してください。', { error: true });
+      return;
+    }
 
     const snapshot = layer.ctx.getImageData(
       0,
@@ -1515,6 +3026,7 @@ export class StudioUI {
       redo: () => this.layerManager.clearLayer(layer.id),
       undo: () => {
         layer.ctx.putImageData(snapshot, 0, 0);
+        layer.markRasterChanged();
         if (textSnapshot) this.layerManager.setText(layer.id, textSnapshot);
       },
     });

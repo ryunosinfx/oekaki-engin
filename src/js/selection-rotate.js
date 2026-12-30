@@ -151,6 +151,7 @@ export function rotateSelectionContent(layer, selection, rawAngle, bounds = null
   layer.ctx.globalAlpha = 1;
   layer.ctx.drawImage(rotatedCanvas, rect.x, rect.y);
   layer.ctx.restore();
+  layer.markRasterChanged();
 
   return true;
 }

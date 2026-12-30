@@ -29,9 +29,12 @@ export class Layer {
    *   fill?: string | null,
    *   blendMode?: string,
    *   strokeColorLocked?: boolean,
+   *   editLocked?: boolean,
    *   fixedColor?: string,
    *   selection?: object | null,
    *   kind?: 'paint' | 'text',
+   *   offsetX?: number,
+   *   offsetY?: number,
    *   text?: object
    * }} options
    */
@@ -44,13 +47,24 @@ export class Layer {
     this.visible = options.visible !== false;
     this.blendMode = normalizeBlendMode(options.blendMode);
     this.strokeColorLocked = Boolean(options.strokeColorLocked);
+    this.editLocked = Boolean(options.editLocked);
     this.fixedColor = normalizeHexColor(options.fixedColor, DEFAULT_LAYER_FIXED_COLOR);
     this.selection = options.selection ?? null;
     this.kind = options.kind === 'text' ? 'text' : 'paint';
 
+    // Paint pixels stay in layer-local coordinates. The offset moves the
+    // rendered layer as a unit without rewriting its raster. Text layers keep
+    // their text model in document coordinates and use the offset only for any
+    // paint raster they may carry.
+    this.offsetX = normalizeLayerOffset(options.offsetX, this.width);
+    this.offsetY = normalizeLayerOffset(options.offsetY, this.height);
+
     this.canvas = document.createElement('canvas');
     this.canvas.width = this.width;
     this.canvas.height = this.height;
+
+    /** Raster cache key from the last persisted capture, or null after pixels change. */
+    this.currentRasterKey = null;
 
     this.ctx = this.canvas.getContext('2d');
     if (!this.ctx) {
@@ -161,10 +175,28 @@ export class Layer {
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1;
     ctx.clearRect(0, 0, this.width, this.height);
-    ctx.drawImage(this.canvas, 0, 0);
+    ctx.drawImage(this.canvas, this.offsetX, this.offsetY);
     ctx.drawImage(this.getTextCanvas(), 0, 0);
     ctx.restore();
     return this.renderCanvas;
+  }
+
+  /**
+   * Return a document-space canvas for exports and thumbnails. Paint layers
+   * are shifted by their layer offset; text layers already include the paint
+   * offset plus document-positioned text in getRenderCanvas().
+   */
+  getAlignedRenderCanvas() {
+    if (this.kind === 'text') return this.getRenderCanvas();
+    if (this.offsetX === 0 && this.offsetY === 0) return this.canvas;
+
+    const aligned = document.createElement('canvas');
+    aligned.width = this.width;
+    aligned.height = this.height;
+    const ctx = aligned.getContext('2d');
+    if (!ctx) return this.canvas;
+    ctx.drawImage(this.canvas, this.offsetX, this.offsetY);
+    return aligned;
   }
 
   /**
@@ -178,12 +210,18 @@ export class Layer {
     this.renderCanvas = null;
   }
 
+  /** Mark that the layer's paint raster changed and needs a fresh snapshot key. */
+  markRasterChanged() {
+    this.currentRasterKey = null;
+  }
+
   /** Fill the whole layer with a solid color. */
   fill(color) {
     this.ctx.save();
     this.ctx.fillStyle = color;
     this.ctx.fillRect(0, 0, this.width, this.height);
     this.ctx.restore();
+    this.markRasterChanged();
   }
 
   /** Erase all paint pixels and, for a text layer, empty its text content. */
@@ -191,6 +229,7 @@ export class Layer {
     this.ctx.save();
     this.ctx.clearRect(0, 0, this.width, this.height);
     this.ctx.restore();
+    this.markRasterChanged();
     if (this.kind === 'text') {
       this.text = {
         ...this.text,
@@ -252,12 +291,15 @@ export class LayerManager {
    *   name: string,
    *   blendMode?: string,
    *   strokeColorLocked?: boolean,
+   *   editLocked?: boolean,
    *   fixedColor?: string,
    *   opacity?: number,
    *   visible?: boolean,
    *   fill?: string | null,
    *   kind?: 'paint' | 'text',
-   *   text?: object
+   *   text?: object,
+   *   offsetX?: number,
+   *   offsetY?: number
    * }>} layerSpecs
    * @param {number} [activeLayerIndex]
    */
@@ -284,9 +326,12 @@ export class LayerManager {
         fill: spec.fill ?? null,
         blendMode: spec.blendMode,
         strokeColorLocked: spec.strokeColorLocked,
+        editLocked: spec.editLocked,
         fixedColor: spec.fixedColor,
         kind: spec.kind,
         text: spec.text,
+        offsetX: spec.offsetX,
+        offsetY: spec.offsetY,
       });
       this.layers.push(layer);
     }
@@ -505,6 +550,27 @@ export class LayerManager {
   }
 
   /**
+   * Set the active layer's document-space position offset. Paint content stays
+   * in layer-local coordinates and is clipped when drawn at the offset.
+   * @param {string} id @param {number} x @param {number} y
+   */
+  setOffset(id, x, y) {
+    const layer = this.getLayer(id);
+    if (!layer) return false;
+    layer.offsetX = normalizeLayerOffset(x, layer.width);
+    layer.offsetY = normalizeLayerOffset(y, layer.height);
+    return true;
+  }
+
+  /** @param {string} id @param {boolean} locked */
+  setEditLocked(id, locked) {
+    const layer = this.getLayer(id);
+    if (!layer) return false;
+    layer.editLocked = Boolean(locked);
+    return true;
+  }
+
+  /**
    * Assign the active range selection of a layer. Lasso polygons and color-range
    * spans are immutable data objects, so UNDO/REDO commands can retain them.
    * @param {string} id @param {object | null} selection
@@ -574,7 +640,7 @@ export class LayerManager {
     ctx.save();
     ctx.globalAlpha = layer.opacity;
     ctx.drawImage(
-      layer.getRenderCanvas(),
+      layer.getAlignedRenderCanvas(),
       (width - drawWidth) / 2,
       (height - drawHeight) / 2,
       drawWidth,
@@ -582,6 +648,13 @@ export class LayerManager {
     );
     ctx.restore();
   }
+}
+
+function normalizeLayerOffset(value, dimension) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return 0;
+  const limit = Math.max(0, Math.floor(dimension) - 1);
+  return Math.max(-limit, Math.min(limit, Math.round(numeric)));
 }
 
 function clampOpacity(value) {
